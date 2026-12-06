@@ -2511,8 +2511,6 @@ EDGE-007508,POL-PH-004153,POL-PH-006624,Sibling,2,Consanguinity,Single_Method,0.
 EDGE-007509,POL-PH-004501,POL-PH-005032,Sibling,2,Consanguinity,Baseline_Mindanao,0.88,0.88,False,1,GNN_Inferred_Kinship,exact,1.0,isolated,0.0,baseline_mindanao,identical,0,0.0,0.0,True,2,0.0,0.0
 EDGE-007510,POL-PH-004868,POL-PH-009067,Sibling,2,Consanguinity,Baseline_Mindanao,0.88,0.88,False,1,GNN_Inferred_Kinship,exact,1.0,isolated,0.0,baseline_mindanao,identical,0,0.0,0.0,True,2,0.0,0.0
 EDGE-007511,POL-PH-006220,POL-PH-013775,Sibling,2,Consanguinity,Single_Method,0.88,0.88,False,1,GNN_Inferred_Kinship,exact,1.0,isolated,0.0,verified_mentioned,identical,0,0.0,0.0,True,2,0.0,0.0
-EDGE-007512,POL-PH-005849,POL-PH-006827,Sibling,2,Consanguinity,Baseline_Mindanao,0.88,0.88,False,2,GNN_Inferred_Kinship,exact,1.0,cluster_confirmed,0.785,baseline_mindanao,identical,1,0.25,0.707,False,4,1.0,0.333
-EDGE-007513,POL-PH-005849,POL-PH-007440,Sibling,2,Consanguinity,Baseline_Mindanao,0.88,0.88,False,2,GNN_Inferred_Kinship,exact,1.0,cluster_confirmed,0.779,baseline_mindanao,identical,1,0.333,0.577,False,4,1.0,1.0
 EDGE-007514,POL-PH-003891,POL-PH-006058,Sibling,2,Consanguinity,Consensus_High,0.95,0.88,False,2,GNN_Inferred_Kinship,exact,1.0,cluster_confirmed,0.785,unverifiable,identical,1,0.333,0.707,False,3,1.0,1.0
 EDGE-007515,POL-PH-005904,POL-PH-006058,Sibling,2,Consanguinity,Consensus_High,0.95,0.88,False,2,GNN_Inferred_Kinship,exact,1.0,cluster_confirmed,0.785,unverifiable,identical,1,0.333,0.707,False,3,1.0,1.0
 EDGE-007516,POL-PH-006042,POL-PH-009751,Sibling,2,Consanguinity,Single_Method,0.88,0.88,False,1,GNN_Inferred_Kinship,exact,1.0,isolated,0.0,verified_mentioned,identical,0,0.0,0.0,True,2,0.0,0.0

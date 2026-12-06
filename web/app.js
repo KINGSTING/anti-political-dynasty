@@ -1,502 +1,812 @@
-// Global state
-const state = {
-  dataset: "PN1",
-  nodes: [], edges: [], positions: {}, psgcNames: {}, network: null,
-  nodeDataSet: null, edgeDataSet: null,
-  simData: null, simulation: null,
-  activeScenario: "S4",
-  globalHistory: null, perToPol: null
+// app.js — Overhauled Central Manager (3-View Architecture)
+
+const DATASET_MODULES = {
+  PN1: window.PN1Module,
+  PN2: window.PN2Module,
+  PN3: window.PN3Module,
 };
 
+const state = {
+  dataset: "PN1",
+  nodes: [],
+  nodeById: new Map(),
+  edges: [],
+  positions: {},
+  psgcNames: {},
+  network: null,
+  nodeDataSet: null,
+  edgeDataSet: null,
+  simData: null,
+  simulation: null,
+  scenarioCache: null,
+  loading: false,
+  activeScenario: "S4",
+  physicsOn: true,
+  removedNodes: new Set(),
+  filters: { region: "all" },
+};
+
+let map = null;
+let mapLayerGroup = null;
+let scenarioChartInstance = null;
+
+// ---------------------------------------------------------------------------
+// 1. DATA & UTILITIES
+// ---------------------------------------------------------------------------
 async function fetchCSV(url) {
-  // Add a timestamp to the URL so the browser NEVER caches the CSV
-  const cacheBuster = new Date().getTime();
-  const separator = url.includes('?') ? '&' : '?';
-  const finalUrl = `${url}${separator}v=${cacheBuster}`;
-  
-  const res = await fetch(finalUrl);
-  if (!res.ok) throw new Error(`Failed to load ${url}: ${res.status}`);
+  const res = await fetch(`${url}?v=${Date.now()}`);
+  if (!res.ok) throw new Error(`Failed to load ${url} (${res.status})`);
   const text = await res.text();
   return new Promise((resolve, reject) => {
     Papa.parse(text, {
-      header: true, skipEmptyLines: true, dynamicTyping: false,
-      complete: (r) => resolve(r.data), error: reject,
+      header: true,
+      skipEmptyLines: true,
+      dynamicTyping: false,
+      complete: (r) => resolve(r.data),
+      error: reject,
     });
   });
 }
 
-// ULTIMATE LOCATION MAPPING
 function getLocationName(psgcCode) {
-  if (!psgcCode) return "Unknown Location";
-  if (!state.psgcNames || Object.keys(state.psgcNames).length === 0) return psgcCode;
-
-  const cleanCode = String(psgcCode).trim();
-  
-  // Generate every possible variation of the code
-  const variants = [
-    cleanCode,                          // "012800000"
-    cleanCode + "0",                    // "0128000000"
-    cleanCode.replace(/^0+/, ''),       // "12800000"
-    cleanCode.replace(/^0+/, '') + "0", // "1280000000"
-    parseInt(cleanCode, 10).toString(), // "12800000"
-    parseInt(cleanCode, 10).toString() + "0" // "1280000000"
-  ];
-
-  // 1. Try exact string matches for all variants
-  for (const v of variants) {
-    if (state.psgcNames[v]) {
-      const val = state.psgcNames[v];
-      return typeof val === 'string' ? val : (val.name || val.location || JSON.stringify(val));
-    }
-  }
-
-  // 2. Try numeric matches (in case the JSON keys are numbers)
-  for (const v of variants) {
-    const num = Number(v);
-    if (state.psgcNames[num]) {
-      const val = state.psgcNames[num];
-      return typeof val === 'string' ? val : (val.name || val.location || JSON.stringify(val));
-    }
-  }
-
-  // 3. Fallback: iterate through keys and compare parsed numbers
-  const targetNum = parseInt(cleanCode, 10);
-  const fuzzyKey = Object.keys(state.psgcNames).find(k => {
-    return parseInt(k, 10) === targetNum || parseInt(k, 10) === targetNum * 10;
-  });
-
-  if (fuzzyKey && state.psgcNames[fuzzyKey]) {
-    const val = state.psgcNames[fuzzyKey];
-    return typeof val === 'string' ? val : (val.name || val.location || JSON.stringify(val));
-  }
-
-  return cleanCode; 
+  if (!psgcCode) return "National / Unspecified";
+  const clean = String(psgcCode).trim();
+  const regCode = clean.substring(0, 2);
+  return state.psgcNames[clean] || state.psgcNames[clean + "0"] || REGIONS[regCode] || clean;
 }
 
-async function loadDataset(key) {
-  document.getElementById("loading").classList.remove("hidden");
-  const cfg = DATASETS[key];
-
-  const [nodes, edges] = await Promise.all([
-    fetchCSV(cfg.nodes),
-    fetchCSV(cfg.edges)
-  ]);
-
-  let positions = {};
-  try {
-    positions = await (await fetch(`data/${key}_positions.json?v=${Date.now()}`)).json();
-  } catch (e) {}
-
-  state.dataset = key;
-  state.nodes = nodes;
-  state.edges = edges;
-  state.positions = positions;
-
+function buildKinshipFromEdges(edges) {
   const kinship = new Map();
-  for (const e of state.edges) {
-    const deg = parseInt(e.civil_degree, 10) || 99;
-    const k = pairKey(e.person_a_id, e.person_b_id);
-    if (!kinship.has(k) || kinship.get(k).degree > deg) {
-      kinship.set(k, { relation: e.relation_label || "RELATIVE", degree: deg });
+  edges.forEach((e) => {
+    if (!e.person_a_id || !e.person_b_id) return;
+    kinship.set(pairKey(e.person_a_id, e.person_b_id), {
+      relation: e.relation || e.relationship || e.rel_type || "kin",
+      degree: parseInt(e.degree, 10) || 2,
+    });
+  });
+  return kinship;
+}
+
+async function buildSimData(datasetKey) {
+  const cfg = DATASETS[datasetKey];
+  const kinship = buildKinshipFromEdges(state.edges);
+  let terms = [];
+
+  if (cfg.sim) {
+    try {
+      const [history, crosswalkRows, seatRows] = await Promise.all([
+        fetchCSV(cfg.sim.history),
+        fetchCSV(cfg.sim.crosswalk),
+        fetchCSV(cfg.sim.seatMeta),
+      ]);
+
+      const perToPol = new Map();
+      crosswalkRows.forEach((r) => {
+        const per = r.per_id ?? r.person_id;
+        const pol = r.pol_id ?? r.polId;
+        if (per && pol) perToPol.set(String(per).trim(), String(pol).trim());
+      });
+
+      const seatMeta = new Map();
+      seatRows.forEach((r) => {
+        if (r.seat_id) seatMeta.set(r.seat_id, classifySeatId(r.seat_id));
+      });
+
+      terms = buildTermRecords(history, perToPol, seatMeta);
+    } catch (e) {
+      console.warn(`[${datasetKey}] longitudinal history optional load skipped:`, e.message);
     }
   }
 
-  if (!state.globalHistory) {
-    const [history, crosswalk] = await Promise.all([
-      fetchCSV("data/electoral_history.csv"),
-      fetchCSV("data/per_to_pol.csv")
-    ]);
-    state.globalHistory = history;
-    state.perToPol = new Map(crosswalk.map(r => [r.person_id, r.pol_id]));
-  }
-
-  const terms = buildTermRecords(state.globalHistory, state.perToPol, new Map());
-  state.simData = { kinship, terms };
-
-  state.simulation = null; 
-  
-  document.getElementById("info-box").innerHTML = `
-    <div class="info-placeholder">
-      <h3>Ready: ${key}</h3>
-      <p>Open the menu (☰) to configure policy axes and run a simulation.</p>
-    </div>`;
-  
-  if (state.network) state.network.destroy();
-  state.network = null;
-  renderGraph();
-  document.getElementById("loading").classList.add("hidden");
+  return { kinship, terms };
 }
 
-async function boot() {
-  buildScenarioGrid();
-  
-  try {
-    state.psgcNames = await (await fetch("data/psgc_names.json?v=" + Date.now())).json();
-    console.log("Loaded PSGC data.");
-  } catch (e) {
-    console.warn("Could not load psgc_names.json. Locations will show raw codes.");
-  }
+function calculateGraphMetrics(nodes, edges) {
+  if (!nodes || nodes.length === 0) return null;
 
-  await loadDataset("PN1");
-}
+  const adj = new Map();
+  nodes.forEach((n) => adj.set(n.person_id, []));
 
-function buildScenarioGrid() {
-  const grid = document.getElementById("scenario-grid");
-  Object.keys(SCENARIOS).forEach(key => {
-    const btn = document.createElement("button");
-    btn.className = `scenario-btn ${key === state.activeScenario ? 'active' : ''}`;
-    btn.textContent = key;
-    btn.title = SCENARIOS[key].label;
-    btn.onclick = () => {
-      document.querySelectorAll(".scenario-btn").forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
-      state.activeScenario = key;
-      
-      const s = SCENARIOS[key];
-      document.getElementById("axis-simultaneous").checked = (s.temporal === "simultaneous" || s.temporal === "both");
-      document.getElementById("axis-succession").checked = (s.temporal === "succession" || s.temporal === "both");
-      document.getElementById("axis-partylist").checked = s.includePartyList;
-      document.getElementById("axis-degree").value = s.k;
-    };
-    grid.appendChild(btn);
+  edges.forEach((e) => {
+    if (adj.has(e.person_a_id) && adj.has(e.person_b_id)) {
+      adj.get(e.person_a_id).push(e.person_b_id);
+      adj.get(e.person_b_id).push(e.person_a_id);
+    }
   });
-  
-  const defaultBtn = document.querySelector(`.scenario-btn:nth-child(${Object.keys(SCENARIOS).indexOf(state.activeScenario)+1})`);
-  if (defaultBtn) defaultBtn.click();
+
+  const visited = new Set();
+  const components = [];
+
+  nodes.forEach((n) => {
+    if (!visited.has(n.person_id)) {
+      const comp = [];
+      const stack = [n.person_id];
+      visited.add(n.person_id);
+      while (stack.length) {
+        const curr = stack.pop();
+        comp.push(curr);
+        (adj.get(curr) || []).forEach((neigh) => {
+          if (!visited.has(neigh)) {
+            visited.add(neigh);
+            stack.push(neigh);
+          }
+        });
+      }
+      components.push(comp);
+    }
+  });
+
+  components.sort((a, b) => b.length - a.length);
+
+  const connectedCount = components.filter((c) => c.length > 1).reduce((acc, c) => acc + c.length, 0);
+  const densityPct = ((connectedCount / nodes.length) * 100).toFixed(1);
+  const multiNodeClans = components.filter((c) => c.length > 1);
+  const avgClanSize = multiNodeClans.length > 0
+    ? (connectedCount / multiNodeClans.length).toFixed(1)
+    : "0.0";
+
+  const topClans = multiNodeClans.slice(0, 4).map((comp) => {
+    const surnameCounts = {};
+    comp.forEach((id) => {
+      const node = state.nodeById.get(id);
+      const ln = String(node?.last_name || "").trim();
+      if (ln.length > 1) surnameCounts[ln] = (surnameCounts[ln] || 0) + 1;
+    });
+    const topSurnames = Object.keys(surnameCounts)
+      .sort((a, b) => surnameCounts[b] - surnameCounts[a])
+      .slice(0, 2);
+
+    return {
+      size: comp.length,
+      name: topSurnames.length > 0 ? `${topSurnames.join(" / ")} Clan` : "Kinship Network",
+    };
+  });
+
+  return { densityPct, avgClanSize, topClans, totalClans: multiNodeClans.length };
 }
 
-function renderGraph() {
+// ---------------------------------------------------------------------------
+// 2. VIEW ROUTING (PN1 = Network Graph | PN2 & PN3 = Regional Map)
+// ---------------------------------------------------------------------------
+function renderActiveView() {
+  const viewMode = DATASETS[state.dataset]?.viewMode || "network";
+  const graphDiv = document.getElementById("graph");
+  const mapDiv = document.getElementById("map");
+  const badge = document.getElementById("view-badge");
+
+  renderLegend(viewMode);
+
+  if (viewMode === "network") {
+    mapDiv.style.display = "none";
+    graphDiv.style.display = "block";
+    badge.textContent = "🕸️ Kinship Network Graph";
+    renderNetworkGraph();
+  } else {
+    if (state.network) {
+      state.network.destroy();
+      state.network = null;
+    }
+    graphDiv.style.display = "none";
+    mapDiv.style.display = "block";
+    document.getElementById("empty-state").style.display = "none";
+    badge.textContent = "🗺️ Regional Impact Map";
+    renderRegionalMap();
+  }
+}
+
+function renderLegend(viewMode) {
+  const legend = document.getElementById("legend");
+  if (!legend) return;
+
+  if (viewMode === "network") {
+    const items = ["President", "Vice_President", "Senator", "HOR_Member", "PARTYLIST"];
+    legend.innerHTML = items.map((k) => {
+      const m = POSITION_META[k];
+      return `<div class="legend-item"><span class="legend-dot" style="background:${m.color}"></span>${m.label}</div>`;
+    }).join("") + `<div class="legend-item"><span class="legend-dot" style="background:#e74c3c;border:2px solid #fff"></span>Disqualified</div>`;
+  } else {
+    const isSim = !!state.simulation;
+    legend.innerHTML = isSim
+      ? `<div class="legend-item"><span class="legend-dot" style="background:#c0392b"></span>High DQ Impact (&gt;60% of peak)</div>
+         <div class="legend-item"><span class="legend-dot" style="background:#e67e22"></span>Moderate Impact</div>
+         <div class="legend-item"><span class="legend-dot" style="background:#f1c40f"></span>Low Impact</div>`
+      : `<div class="legend-item"><span class="legend-dot" style="background:#3498db"></span>Baseline Connected Incumbents (Click bubble to filter region)</div>`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. VISUALIZATION 1: KINSHIP NETWORK GRAPH (PN1)
+// ---------------------------------------------------------------------------
+function renderNetworkGraph() {
   const container = document.getElementById("graph");
+  const module = DATASET_MODULES[state.dataset];
+  if (!container || !module) return;
+
   const dqSet = state.simulation?.disqualified || new Set();
   const flaggedKeys = state.simulation?.flaggedPairKeys || new Set();
+  const { nodes, edges } = module.getFilteredGraph(state, dqSet);
 
-  const connectedIds = new Set();
-  state.edges.forEach(e => {
-    connectedIds.add(e.person_a_id);
-    connectedIds.add(e.person_b_id);
-  });
+  if (nodes.length === 0) {
+    if (state.network) { state.network.destroy(); state.network = null; }
+    document.getElementById("empty-state").style.display = "flex";
+    return;
+  }
+  document.getElementById("empty-state").style.display = "none";
 
-  const nodes = state.nodes
-    .filter(n => connectedIds.has(n.person_id))
-    .map(n => {
-      const posMeta = POSITION_META[state.positions[n.person_id]?.position_type] || POSITION_META.Unknown;
-      const isDQ = dqSet.has(n.person_id);
-      
-      const lguName = getLocationName(n.home_psgc);
-      
-      return {
-        id: n.person_id, 
-        label: n.full_name_clean, 
-        title: `${n.full_name_clean}\nLocation: ${lguName}`, 
-        shape: posMeta.shape, 
-        size: isDQ ? posMeta.size + 5 : posMeta.size,
-        color: isDQ ? { background: "#7f0000", border: "#e74c3c" } : { background: posMeta.color, border: posMeta.border },
-        borderWidth: isDQ ? 3 : 1,
-        font: { color: "#bdc3c7", size: 11 } // Slightly smaller font to fit gaps
-      };
-    });
+  const visNodes = nodes.map((n) => module.mapNode(n, state, dqSet));
+  const visEdges = edges.map((e, idx) => module.mapEdge(e, idx, flaggedKeys));
 
-  const edges = state.edges.map((e, idx) => {
-    const isFlagged = flaggedKeys.has(pairKey(e.person_a_id, e.person_b_id));
-    return {
-      id: `e${idx}`, from: e.person_a_id, to: e.person_b_id,
-      color: isFlagged ? "#e74c3c" : "#34495e",
-      width: isFlagged ? 4 : 1,
-      dashes: isFlagged
-    };
-  });
-
-  state.nodeDataSet = new vis.DataSet(nodes);
-  state.edgeDataSet = new vis.DataSet(edges);
-
-  // Tuned Physics Options for Breathing Room
-  const options = {
-    edges: { width: 1, smooth: false },
-    physics: {
-      enabled: state.physicsOn,
-      barnesHut: { 
-        gravitationalConstant: -5000, // Stronger push so they don't overlap
-        centralGravity: 0.15,         // Gentle pull to center (was 0.8, which crushed them)
-        springLength: 180,            // Longer edges (was 100) so clusters spread out
-        springConstant: 0.04,         
-        damping: 0.25,                // Keeps the swinging stable
-        avoidOverlap: 1.0             // Enforces space between nodes
-      },
-      stabilization: { 
-        enabled: true,
-        iterations: 1000,             // More time to untangle
-        updateInterval: 25
-      },
-    },
-    interaction: { hover: true, tooltipDelay: 100, multiselect: false },
-  };
+  state.nodeDataSet = new vis.DataSet(visNodes);
+  state.edgeDataSet = new vis.DataSet(visEdges);
+  const options = module.getPhysicsOptions(true);
 
   if (state.network) {
     state.network.setData({ nodes: state.nodeDataSet, edges: state.edgeDataSet });
     state.network.setOptions(options);
-    setTimeout(() => state.network.fit({ animation: true }), 800);
+    setTimeout(() => state.network.fit({ animation: true }), 500);
   } else {
-    state.network = new vis.Network(container, { nodes: state.nodeDataSet, edges: state.edgeDataSet }, options);
-    
-    state.network.on("stabilizationIterationsDone", function () {
-      state.network.fit({ animation: true });
+    state.network = new vis.Network(
+      container,
+      { nodes: state.nodeDataSet, edges: state.edgeDataSet },
+      options
+    );
+
+    state.network.on("stabilizationIterationsDone", () => {
+      state.network.setOptions({ physics: { enabled: false } });
+      state.network.fit({ animation: { duration: 800, easingFunction: "easeInOutQuad" } });
     });
 
-    state.network.on("click", function (params) {
-      if (params.nodes.length > 0) {
-        showNodeInfo(params.nodes[0]);
-      }
+    state.network.on("click", (params) => {
+      if (params.nodes.length > 0) showNodeInfo(params.nodes[0]);
     });
   }
 }
 
-function showNodeInfo(personId) {
-  const node = state.nodes.find(n => n.person_id === personId);
+// ---------------------------------------------------------------------------
+// 4. VISUALIZATION 2: REGIONAL IMPACT MAP (PN2 & PN3)
+// ---------------------------------------------------------------------------
+function initMap() {
+  if (map) return;
+  map = L.map("map", { zoomControl: false }).setView([12.8797, 121.7740], 6);
+  L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    { attribution: "Tiles &copy; Esri", maxZoom: 14 }
+  ).addTo(map);
+  L.control.zoom({ position: "bottomright" }).addTo(map);
+  mapLayerGroup = L.layerGroup().addTo(map);
+}
+
+function getRegionalStats() {
+  const dqSet = state.simulation?.disqualified || new Set();
+  const regionData = {};
+
+  state.nodes.forEach((n) => {
+    const psgc = String(n.home_psgc || "").trim();
+    const regCode = psgc.substring(0, 2);
+    if (psgc.length < 2 || !REGION_CENTERS[regCode]) return;
+
+    if (!regionData[regCode]) {
+      regionData[regCode] = { code: regCode, name: REGIONS[regCode] || regCode, total: 0, dq: 0 };
+    }
+    regionData[regCode].total += 1;
+    if (dqSet.has(n.person_id)) {
+      regionData[regCode].dq += 1;
+    }
+  });
+
+  return regionData;
+}
+
+function renderRegionalMap() {
+  if (typeof L === "undefined") return;
+  if (!map) initMap();
+  mapLayerGroup.clearLayers();
+
+  const isSim = !!state.simulation;
+  const regionData = getRegionalStats();
+  const selectedReg = state.filters.region;
+
+  const entries = Object.values(regionData).filter((d) =>
+    selectedReg === "all" ? true : d.code === selectedReg
+  );
+
+  const maxCount = Math.max(1, ...entries.map((d) => (isSim ? d.dq : d.total)));
+
+  entries.forEach((data) => {
+    const displayCount = isSim ? data.dq : data.total;
+    if (isSim && displayCount === 0) return;
+
+    const center = REGION_CENTERS[data.code];
+    const ratio = displayCount / maxCount;
+
+    let fillColor = "#3498db";
+    if (isSim) {
+      fillColor = ratio > 0.6 ? "#c0392b" : ratio > 0.25 ? "#e67e22" : "#f1c40f";
+    }
+
+    // Dynamic radius scaled cleanly between 28km and 95km regardless of PN2 vs PN3 volume
+    const radius = 28000 + Math.sqrt(ratio) * 67000;
+
+    const circle = L.circle(center, {
+      color: fillColor,
+      fillColor,
+      fillOpacity: 0.55,
+      radius,
+      weight: 2,
+    }).addTo(mapLayerGroup);
+
+    const shortName = data.name.split("—")[0].trim();
+    const labelHtml = isSim
+      ? `<strong>${shortName}</strong><br><span style="color:#ff7675;font-size:13px;">-${displayCount} DQ'd</span>`
+      : `<strong>${shortName}</strong><br><span style="color:#74b9ff;font-size:12px;">${displayCount}</span>`;
+
+    circle.bindTooltip(`<div style="text-align:center;color:#fff;">${labelHtml}</div>`, {
+      permanent: true,
+      direction: "center",
+      className: "map-label",
+    });
+
+    circle.on("click", () => {
+      const nextReg = state.filters.region === data.code ? "all" : data.code;
+      state.filters.region = nextReg;
+      document.getElementById("region-filter").value = nextReg;
+      renderRegionalMap();
+      returnToInfo();
+    });
+  });
+
+  if (selectedReg !== "all" && REGION_CENTERS[selectedReg]) {
+    map.setView(REGION_CENTERS[selectedReg], 8);
+  } else {
+    map.setView([12.8797, 121.7740], 6);
+  }
+
+  setTimeout(() => map.invalidateSize(), 150);
+}
+
+// ---------------------------------------------------------------------------
+// 5. VISUALIZATION 3: SIDEBAR DASHBOARD & SCENARIO COMPARISON CHART
+// ---------------------------------------------------------------------------
+function renderGenInfo() {
+  const box = document.getElementById("info-box");
+  const module = DATASET_MODULES[state.dataset];
+  const { nodes, edges } = module ? module.getFilteredGraph(state, new Set()) : { nodes: [], edges: [] };
+  const datasetLabel = DATASETS[state.dataset]?.label || state.dataset;
+  const metrics = calculateGraphMetrics(nodes, edges);
+
+  const clanHtml = metrics && metrics.topClans.length > 0
+    ? `<div class="panel-card">
+        <h4>Largest Kinship Clusters</h4>
+        <ul class="panel-list">
+          ${metrics.topClans.map((c, i) => `<li><span>${i + 1}. ${c.name}</span><span class="badge-red">${c.size} officials</span></li>`).join("")}
+        </ul>
+      </div>`
+    : "";
+
+  let scenarioCards = "";
+  Object.entries(SCENARIOS).forEach(([key, sc]) => {
+    scenarioCards += `
+      <div class="scenario-card">
+        <div class="scenario-header">
+          <span class="scenario-id">${key}</span>
+          <span class="scenario-name">${sc.label}</span>
+        </div>
+        <div class="scenario-details">${sc.desc}</div>
+      </div>`;
+  });
+
+  box.innerHTML = `
+    <div class="info-section">
+      <h3>Baseline: ${datasetLabel}</h3>
+      <div class="metric-grid">
+        <div class="metric-card">
+          <div class="metric-value">${state.nodes.length.toLocaleString()}</div>
+          <div class="metric-label">Total Officials</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-value">${metrics ? metrics.densityPct : 0}%</div>
+          <div class="metric-label">Dynasty Density</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-value">${metrics ? metrics.avgClanSize : 0}</div>
+          <div class="metric-label">Avg Clan Size</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-value">${metrics ? metrics.totalClans : 0}</div>
+          <div class="metric-label">Active Clans</div>
+        </div>
+      </div>
+      ${clanHtml}
+    </div>
+
+    <div class="info-section" style="margin-top: 22px;">
+      <h3>Policy Scenarios (S1–S8)</h3>
+      <div class="scenario-list">${scenarioCards}</div>
+    </div>
+  `;
+}
+
+function renderSimSummary(result, axes) {
+  const box = document.getElementById("info-box");
+  const scenarioLabel = SCENARIOS[state.activeScenario]?.label || "Custom Policy";
+  const s = result.summary;
+
+  // Top 5 affected regions list (especially useful for PN2 & PN3)
+  const regionalList = Object.values(getRegionalStats())
+    .filter((r) => r.dq > 0)
+    .sort((a, b) => b.dq - a.dq)
+    .slice(0, 5);
+
+  const regionalHtml = regionalList.length > 0
+    ? `<div class="panel-card">
+        <h4>Most Affected Regions (Click to Zoom)</h4>
+        <ul class="panel-list">
+          ${regionalList.map((r) => `
+            <li class="clickable" onclick="focusRegion('${r.code}')">
+              <span>${r.name}</span>
+              <span class="badge-red">-${r.dq} DQ'd</span>
+            </li>`).join("")}
+        </ul>
+      </div>`
+    : "";
+
+  box.innerHTML = `
+    <div class="info-section">
+      <h3>Ex-Ante Simulation Results</h3>
+      <p class="dataset-desc" style="margin-bottom: 12px;">
+        <strong>${state.activeScenario}: ${scenarioLabel}</strong><br>
+        k = ${axes.k} &middot; ${axes.temporal} &middot; ${axes.jurisdiction.replace("_", " ")}
+      </p>
+
+      <div class="metric-grid">
+        <div class="metric-card alert-card">
+          <div class="metric-value">${s.disqualifiedCount.toLocaleString()}</div>
+          <div class="metric-label">Officials Disqualified</div>
+        </div>
+        <div class="metric-card alert-card">
+          <div class="metric-value">${s.dqRate}%</div>
+          <div class="metric-label">Seat Vacancy Rate</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-value">${s.simultaneousCount.toLocaleString()}</div>
+          <div class="metric-label">Simultaneous Flags</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-value">${s.successionCount.toLocaleString()}</div>
+          <div class="metric-label">Succession Flags</div>
+        </div>
+      </div>
+
+      <div class="impact-bar">
+        <div class="impact-label">Incumbent Removal Rate: ${s.dqRate}%</div>
+        <div class="impact-track">
+          <div class="impact-fill" style="width: ${Math.min(100, s.dqRate)}%"></div>
+        </div>
+      </div>
+
+      <div style="margin-top: 18px;">
+        <h4 style="color:#95a5a6; font-size:11px; text-transform:uppercase;">Scenario Comparison Matrix (S1–S8)</h4>
+        <div class="chart-box">
+          <canvas id="scenarioChart"></canvas>
+        </div>
+      </div>
+
+      ${regionalHtml}
+    </div>
+
+    <div style="margin-top: auto; padding-top: 18px;">
+      <button onclick="clearSimulation()" class="btn-secondary" style="width:100%; padding:10px; border:1px solid #e74c3c; color:#e74c3c; background:transparent;">
+        &larr; Clear Simulation Results
+      </button>
+    </div>
+  `;
+
+  drawScenarioChart();
+}
+
+function drawScenarioChart() {
+  const ctx = document.getElementById("scenarioChart");
+  if (!ctx || typeof Chart === "undefined") return;
+
+  if (scenarioChartInstance) {
+    scenarioChartInstance.destroy();
+    scenarioChartInstance = null;
+  }
+
+  // Cache S1-S8 counts per dataset so switching scenarios is instantaneous
+  if (!state.scenarioCache) {
+    state.scenarioCache = {};
+    Object.entries(SCENARIOS).forEach(([key, sc]) => {
+      const res = runScenario(state, {
+        temporal: sc.temporal,
+        k: sc.k,
+        jurisdiction: sc.jurisdiction,
+        includePartyList: sc.includePartyList,
+        successionGap: sc.successionGap || 3,
+        resolution: "remove_later",
+      });
+      state.scenarioCache[key] = res.summary.disqualifiedCount;
+    });
+  }
+
+  const labels = Object.keys(SCENARIOS);
+  const dqCounts = labels.map((k) => state.scenarioCache[k] || 0);
+  const bgColors = labels.map((k) => (k === state.activeScenario ? "#e74c3c" : "#34495e"));
+
+  scenarioChartInstance = new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels,
+      datasets: [{
+        label: "Officials Disqualified",
+        data: dqCounts,
+        backgroundColor: bgColors,
+        borderRadius: 4,
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      onClick: (_, elements) => {
+        if (elements.length > 0) {
+          const clickedKey = labels[elements[0].index];
+          applyScenarioPreset(clickedKey);
+          runSimulation();
+        }
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: (items) => `${items[0].label}: ${SCENARIOS[items[0].label]?.label || ""}`,
+            label: (item) => `Disqualified: ${item.raw.toLocaleString()} officials`,
+          },
+        },
+      },
+      scales: {
+        y: { grid: { color: "#2c3e50" }, ticks: { color: "#95a5a6", font: { size: 10 } } },
+        x: { grid: { display: false }, ticks: { color: "#ecf0f1", font: { weight: "bold", size: 11 } } },
+      },
+    },
+  });
+}
+
+function showNodeInfo(nodeId) {
+  const node = state.nodeById.get(nodeId);
   if (!node) return;
 
-  const posData = state.positions[personId] || {};
-  const posType = posData.position_type || "Unknown";
-  const posMeta = POSITION_META[posType] || POSITION_META.Unknown;
+  const pos = state.positions[nodeId]?.position_type || "Unknown";
+  const flagReasons = [];
 
-  const locationName = getLocationName(node.home_psgc);
-
-  const uniqueConnections = new Map();
-  state.edges.forEach(e => {
-    let otherId = null;
-    let relation = e.relation_label;
-    
-    if (e.person_a_id === personId) otherId = e.person_b_id;
-    else if (e.person_b_id === personId) otherId = e.person_a_id;
-
-    if (otherId && !uniqueConnections.has(otherId)) {
-      uniqueConnections.set(otherId, { relation: relation, degree: e.civil_degree });
-    }
-  });
-
-  const connectionsHtml = Array.from(uniqueConnections.entries()).map(([otherId, data]) => {
-    const otherNode = state.nodes.find(n => n.person_id === otherId);
-    const isFlagged = state.simulation?.flaggedPairKeys?.has(pairKey(personId, otherId));
-    
-    return `
-      <div onclick="showNodeInfo('${otherId}')" style="margin-bottom: 8px; padding: 8px; background: #2c3e50; border-radius: 4px; font-size: 12px; cursor: pointer; transition: background 0.2s; ${isFlagged ? 'border-left: 3px solid #e74c3c;' : ''}" onmouseover="this.style.background='#34495e'" onmouseout="this.style.background='#2c3e50'">
-        <div style="color: #ecf0f1; font-weight: 600; margin-bottom: 2px;">${otherNode?.full_name_clean || otherId}</div>
-        <div style="color: #bdc3c7;">${data.relation || "Relative"} (k${data.degree || "?"})</div>
-      </div>
-    `;
-  }).join("") || "<p style='color:#7f8c8d; font-size:12px;'>No kinship edges found.</p>";
-
-  document.getElementById("info-box").innerHTML = `
-    <div style="margin-bottom: 20px;">
-      <h3 style="color:white; margin-bottom: 4px; font-size: 18px;">${node.full_name_clean}</h3>
-      <div style="font-size: 13px; color: #3498db; font-weight: 500; margin-bottom: 2px;">${posMeta.label}</div>
-      <div style="font-size: 12px; color: #e67e22; font-weight: bold;">📍 ${locationName}</div>
-    </div>
-    <h4 style="color:white; margin-bottom: 10px; font-size: 14px;">Kinship Connections (${uniqueConnections.size})</h4>
-    <div style="max-height: 500px; overflow-y: auto; padding-right: 5px;">
-      ${connectionsHtml}
-    </div>
-    ${state.simulation ? `<button class="btn-primary" onclick="showInfoBox()" style="margin-top:20px;">← Back to Simulation Results</button>` : ''}
-  `;
-}
-
-// Modal Logic
-document.getElementById("open-menu-btn").onclick = () => document.getElementById("menu-modal").classList.remove("hidden");
-document.getElementById("close-menu-btn").onclick = () => document.getElementById("menu-modal").classList.add("hidden");
-
-document.getElementById("run-btn").onclick = async () => {
-  document.getElementById("menu-modal").classList.add("hidden");
-  
-  const selectedDataset = document.querySelector('input[name="dataset-scope"]:checked').value;
-  if (selectedDataset !== state.dataset) {
-    await loadDataset(selectedDataset);
-  }
-
-  document.getElementById("loading").classList.remove("hidden");
-
-  const preset = state.activeScenario;
-  const axes = { ...SCENARIOS[preset] };
-  
-  const sim = document.getElementById("axis-simultaneous").checked;
-  const suc = document.getElementById("axis-succession").checked;
-  axes.temporal = (sim && suc) ? "both" : sim ? "simultaneous" : suc ? "succession" : "none";
-  axes.k = parseInt(document.getElementById("axis-degree").value, 10);
-  axes.includePartyList = document.getElementById("axis-partylist").checked;
-  axes.targetYear = 2025;
-
-  const result = runScenario(state, axes);
-  const flaggedPairKeys = new Set(result.flags.map(f => pairKey(f.person_a.polId, f.person_b.polId)));
-  state.simulation = { ...result, axes, flaggedPairKeys };
-
-  renderGraph();
-  showInfoBox();
-  document.getElementById("loading").classList.add("hidden");
-};
-
-function showInfoBox() {
-  const panel = document.getElementById("info-box");
-  const sim = state.simulation;
-  if (!sim) return;
-  
-  const axes = sim.axes;
-  
-  const totalIncumbents = state.nodes.length;
-  const affectedIds = new Set();
-  const positionBreakdown = {};
-
-  sim.flags.forEach(f => {
-    affectedIds.add(f.person_a.polId);
-    affectedIds.add(f.person_b.polId);
-  });
-
-  affectedIds.forEach(id => {
-    const posData = state.positions[id] || {};
-    const posType = posData.position_type || "Unknown";
-    positionBreakdown[posType] = (positionBreakdown[posType] || 0) + 1;
-  });
-
-  const uniqueAffected = affectedIds.size;
-  const affectedPercent = totalIncumbents > 0 ? ((uniqueAffected / totalIncumbents) * 100).toFixed(1) : 0;
-  
-  let temporalStr = "None";
-  if (axes.temporal === "both") temporalStr = "Simultaneous + Succession";
-  else if (axes.temporal === "simultaneous") temporalStr = "Simultaneous Only";
-  else if (axes.temporal === "succession") temporalStr = "Succession Only";
-
-  const plStr = axes.includePartyList ? "Included" : "Excluded";
-  const scenarioName = SCENARIOS[state.activeScenario]?.label || "Custom";
-
-  let breakdownHtml = "";
-  Object.entries(positionBreakdown)
-    .sort((a, b) => b[1] - a[1])
-    .forEach(([pos, count]) => {
-      if (pos === "Unknown") return;
-      const displayPos = pos.replace(/_/g, " ");
-      breakdownHtml += `
-        <div style="display:flex; justify-content:space-between; font-size:11px; color:#bdc3c7; margin-bottom:2px;">
-          <span>${displayPos}</span>
-          <span style="font-weight:bold; color:#e74c3c;">${count}</span>
-        </div>
-      `;
-    });
-
-  const summaryHtml = `
-    <div style="background: #2c3e50; padding: 15px; border-radius: 6px; margin-bottom: 20px; border-top: 4px solid #e74c3c;">
-      
-      <div style="font-size: 14px; color: #ecf0f1; font-weight: bold; margin-bottom: 10px;">Policy Impact Dashboard</div>
-      
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 15px;">
-        <div style="background: #1a1f2e; padding: 10px; border-radius: 4px; text-align: center;">
-          <div style="font-size: 10px; color: #7f8c8d; text-transform: uppercase;">Total Incumbents</div>
-          <div style="font-size: 18px; color: white; font-weight: bold;">${totalIncumbents}</div>
-        </div>
-        <div style="background: #1a1f2e; padding: 10px; border-radius: 4px; text-align: center;">
-          <div style="font-size: 10px; color: #7f8c8d; text-transform: uppercase;">Affected Politicians</div>
-          <div style="font-size: 18px; color: #e74c3c; font-weight: bold;">${uniqueAffected}</div>
-        </div>
-      </div>
-
-      <div style="text-align: center; margin-bottom: 15px;">
-        <div style="font-size: 24px; color: #e74c3c; font-weight: bold;">${affectedPercent}%</div>
-        <div style="font-size: 11px; color: #bdc3c7;">of the government affected by this scenario</div>
-      </div>
-
-      <div style="border-top: 1px solid #34495e; padding-top: 10px; margin-bottom: 10px;">
-        <div style="font-size: 11px; color: #7f8c8d; margin-bottom: 5px; text-transform: uppercase;">Breakdown by Position</div>
-        ${breakdownHtml || '<div style="font-size:11px; color:#7f8c8d;">No positions found.</div>'}
-      </div>
-
-      <div style="border-top: 1px solid #34495e; padding-top: 10px;">
-        <div style="font-size: 11px; color: #bdc3c7; margin-bottom: 3px;"><strong>Scenario:</strong> ${state.activeScenario} (${scenarioName})</div>
-        <div style="font-size: 11px; color: #bdc3c7; margin-bottom: 3px;"><strong>Bans:</strong> ${temporalStr}</div>
-        <div style="font-size: 11px; color: #bdc3c7; margin-bottom: 3px;"><strong>Civil Degree (k):</strong> ${axes.k}</div>
-        <div style="font-size: 11px; color: #bdc3c7;"><strong>Party-List:</strong> ${plStr}</div>
-      </div>
-
-    </div>
-  `;
-
-  const rows = sim.flags.map(f => {
-    const nameA = state.nodes.find(n => n.person_id === f.person_a.polId)?.full_name_clean || f.person_a.polId;
-    const nameB = state.nodes.find(n => n.person_id === f.person_b.polId)?.full_name_clean || f.person_b.polId;
-    return `<div class="result-item" onclick="showNodeInfo('${f.person_a.polId}')">
-      <div class="pair">${nameA} ↔ ${nameB}</div>
-      <div class="meta">${f.relation} (k${f.degree}) · ${f.rule}</div>
-    </div>`;
-  }).join("") || "<p style='color:#7f8c8d;'>No violations found under this scenario.</p>";
-
-  window.exportSimulationResults = function() {
-    if (!state.simulation) return;
-    let csvContent = "data:text/csv;charset=utf-8,";
-    csvContent += "POLICY IMPACT DASHBOARD\n";
-    csvContent += `Scenario,${state.activeScenario} (${SCENARIOS[state.activeScenario]?.label || "Custom"})\n`;
-    csvContent += `Total Incumbents,${totalIncumbents}\n`;
-    csvContent += `Affected Politicians,${uniqueAffected}\n`;
-    csvContent += `Percentage Affected,${affectedPercent}%\n\n`;
-    csvContent += "RULE,PERSON_A,PERSON_B,RELATION,DEGREE,OVERLAP\n";
-    state.simulation.flags.forEach(f => {
-      const nameA = state.nodes.find(n => n.person_id === f.person_a.polId)?.full_name_clean || f.person_a.polId;
-      const nameB = state.nodes.find(n => n.person_id === f.person_b.polId)?.full_name_clean || f.person_b.polId;
-      csvContent += `${f.rule},"${nameA}","${nameB}",${f.relation},${f.degree},"${f.overlap || ''}"\n`;
-    });
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `policy_impact_${state.activeScenario}_${state.dataset}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  panel.innerHTML = `
-    <h3 style="color:white; margin-bottom:10px;">Results (${state.dataset})</h3>
-    ${summaryHtml}
-    
-    <button class="btn-primary" onclick="exportSimulationResults()" style="margin-bottom: 15px; background: #27ae60; border: none; padding: 10px; border-radius: 4px; cursor: pointer; color: white; width: 100%; font-weight: bold;">
-      📥 Export Results to CSV
-    </button>
-
-    <p style="color:#7f8c8d; font-size:12px; margin-bottom:15px;">Found <b>${sim.flags.length}</b> flagged pairs.</p>
-    <div style="max-height: 50vh; overflow-y: auto; padding-right: 5px;">
-        ${rows}
-    </div>
-  `;
-}
-
-function pairKey(a, b) { return a < b ? `${a}|${b}` : `${b}|${a}`; }
-
-function generateMissingCrosswalk() {
-  const missing = new Set();
-  state.edges.forEach(e => {
-    const hasA = state.simData.terms.some(t => t.personId === e.person_a_id);
-    const hasB = state.simData.terms.some(t => t.personId === e.person_b_id);
-    if (!hasA) missing.add(e.person_a_id);
-    if (!hasB) missing.add(e.person_b_id);
-  });
-
-  let csvLines = [];
-  missing.forEach(polId => {
-    const node = state.nodes.find(n => n.person_id === polId);
-    if (!node) return;
-    
-    const last = (node.last_name || "").toUpperCase();
-    const first = (node.first_name || "").toUpperCase();
-    
-    const perMatches = new Set();
-    state.globalHistory.forEach(h => {
-      const pid = (h.person_id || "").toUpperCase();
-      if (pid.includes(last) && pid.includes(first)) {
-        perMatches.add(h.person_id);
+  if (state.simulation?.flags) {
+    state.simulation.flags.forEach((f) => {
+      if (f.person_a.polId === nodeId || f.person_b.polId === nodeId) {
+        const otherId = f.person_a.polId === nodeId ? f.person_b.polId : f.person_a.polId;
+        const otherName = state.nodeById.get(otherId)?.full_name_clean || otherId;
+        flagReasons.push(
+          `<div class="flag-reason">
+            <strong>${f.rule}</strong> with ${otherName}<br>
+            <span style="color:#bdc3c7;font-size:11px;">Relation: ${f.relation} (Degree ${f.degree})</span>
+          </div>`
+        );
       }
     });
-    
-    if (perMatches.size >= 1) {
-      csvLines.push(`${Array.from(perMatches)[0]},${polId}`);
-    }
-  });
+  }
 
-  console.log("=== COPY THESE LINES TO per_to_pol.csv ===");
-  console.log(csvLines.join("\n"));
-  alert("Check the console (F12) for the missing CSV lines to paste into per_to_pol.csv!");
+  const flagHtml = state.simulation
+    ? flagReasons.length > 0
+      ? `<div class="panel-card" style="border-color:#e74c3c; background:rgba(231,76,60,0.1);">
+           <h4 style="color:#e74c3c;">⚠ Statutory Violations</h4>
+           ${flagReasons.join("")}
+         </div>`
+      : `<div class="panel-card" style="color:#2ecc71;">✔ Eligible — No dynasty conflict detected.</div>`
+    : "";
+
+  document.getElementById("info-box").innerHTML = `
+    <div class="info-section">
+      <h3>Official Profile</h3>
+      <p style="font-size:16px; color:#ecf0f1; font-weight:700; margin-bottom:8px;">${node.full_name_clean || nodeId}</p>
+      <p class="dataset-desc">Position: <strong style="color:#ecf0f1;">${pos}</strong></p>
+      <p class="dataset-desc">Jurisdiction: <strong style="color:#ecf0f1;">${getLocationName(node.home_psgc)}</strong></p>
+    </div>
+    ${flagHtml}
+    <div style="margin-top: auto; padding-top: 20px;">
+      <button onclick="returnToInfo()" class="btn-secondary" style="width:100%; padding:10px;">
+        &larr; Back to Dashboard
+      </button>
+    </div>
+  `;
 }
 
-boot();
+function focusRegion(regCode) {
+  state.filters.region = regCode;
+  document.getElementById("region-filter").value = regCode;
+  renderActiveView();
+}
+
+function clearSimulation() {
+  state.simulation = null;
+  renderGenInfo();
+  renderActiveView();
+}
+
+function returnToInfo() {
+  if (state.simulation) {
+    renderSimSummary(state.simulation, state.simulation.axes);
+  } else {
+    renderGenInfo();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. DATASET LOADING & SIMULATION EXECUTION
+// ---------------------------------------------------------------------------
+async function loadDataset(key) {
+  const module = DATASET_MODULES[key];
+  if (!module) return;
+
+  state.dataset = key;
+  state.simData = null;
+  state.simulation = null;
+  state.scenarioCache = null;
+  state.loading = true;
+
+  document.querySelectorAll(".tab").forEach((t) => {
+    t.classList.toggle("active", t.dataset.key === key);
+  });
+
+  document.getElementById("loading-text").textContent = `Loading ${DATASETS[key].label}...`;
+  document.getElementById("loading").classList.remove("hidden");
+
+  try {
+    await module.loadData(state);
+    state.nodeById = new Map(state.nodes.map((n) => [n.person_id, n]));
+    state.simData = await buildSimData(key);
+  } catch (err) {
+    console.error(`Failed to load ${key}:`, err);
+    document.getElementById("loading").classList.add("hidden");
+    alert(`Could not load ${key}: ${err.message}`);
+    state.loading = false;
+    return;
+  }
+
+  const regionSelect = document.getElementById("region-filter");
+  if (DATASETS[key].viewMode === "map") {
+    regionSelect.style.display = "inline-block";
+    populateRegionFilter();
+  } else {
+    regionSelect.style.display = "none";
+    state.filters.region = "all";
+  }
+
+  renderActiveView();
+  renderGenInfo();
+  document.getElementById("loading").classList.add("hidden");
+  state.loading = false;
+}
+
+function runSimulation() {
+  if (state.loading || !state.simData) return;
+
+  const sim = document.getElementById("axis-simultaneous").checked;
+  const suc = document.getElementById("axis-succession").checked;
+  const temporal = sim && suc ? "both" : sim ? "simultaneous" : suc ? "succession" : "none";
+
+  const axes = {
+    temporal,
+    k: parseInt(document.getElementById("axis-degree").value, 10) || 4,
+    jurisdiction: document.getElementById("axis-jurisdiction").value,
+    includePartyList: document.getElementById("axis-partylist").checked,
+    resolution: document.getElementById("axis-resolution").value,
+    successionGap: SCENARIOS[state.activeScenario]?.successionGap || 3,
+  };
+
+  const result = runScenario(state, axes);
+  state.simulation = {
+    ...result,
+    axes,
+    flaggedPairKeys: new Set(result.flags.map((f) => pairKey(f.person_a.polId, f.person_b.polId))),
+  };
+
+  document.getElementById("menu-modal").classList.add("hidden");
+  renderActiveView();
+  renderSimSummary(result, axes);
+}
+
+// ---------------------------------------------------------------------------
+// 7. UI INITIALIZATION & EVENT WIRING
+// ---------------------------------------------------------------------------
+function applyScenarioPreset(key) {
+  const sc = SCENARIOS[key];
+  if (!sc) return;
+
+  state.activeScenario = key;
+  document.querySelectorAll(".scenario-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.key === key);
+  });
+
+  document.getElementById("axis-simultaneous").checked = sc.temporal === "simultaneous" || sc.temporal === "both";
+  document.getElementById("axis-succession").checked = sc.temporal === "succession" || sc.temporal === "both";
+  document.getElementById("axis-partylist").checked = !!sc.includePartyList;
+  document.getElementById("axis-degree").value = String(sc.k);
+  document.getElementById("axis-jurisdiction").value = sc.jurisdiction;
+  document.getElementById("scenario-desc-banner").textContent = `${key} (${sc.label}): ${sc.desc}`;
+}
+
+function buildTabs() {
+  const container = document.getElementById("dataset-tabs");
+  container.innerHTML = "";
+  Object.keys(DATASETS).forEach((key, index) => {
+    const btn = document.createElement("button");
+    btn.className = "tab" + (index === 0 ? " active" : "");
+    btn.textContent = DATASETS[key].label;
+    btn.dataset.key = key;
+    btn.onclick = () => loadDataset(key);
+    container.appendChild(btn);
+  });
+}
+
+function buildScenarioGrid() {
+  const grid = document.getElementById("scenario-grid");
+  grid.innerHTML = "";
+  Object.entries(SCENARIOS).forEach(([key, sc]) => {
+    const btn = document.createElement("button");
+    btn.className = "scenario-btn" + (key === state.activeScenario ? " active" : "");
+    btn.textContent = key;
+    btn.dataset.key = key;
+    btn.title = sc.label;
+    btn.onclick = () => applyScenarioPreset(key);
+    grid.appendChild(btn);
+  });
+  applyScenarioPreset(state.activeScenario);
+}
+
+function populateRegionFilter() {
+  const headerSel = document.getElementById("region-filter");
+  headerSel.innerHTML = '<option value="all">All Regions (Nationwide)</option>';
+
+  Object.entries(REGIONS)
+    .filter(([code]) => code !== "19")
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .forEach(([code, name]) => {
+      const opt = document.createElement("option");
+      opt.value = code;
+      opt.textContent = name;
+      headerSel.appendChild(opt);
+    });
+}
+
+function wireEvents() {
+  document.getElementById("open-menu-btn").onclick = () =>
+    document.getElementById("menu-modal").classList.remove("hidden");
+
+  document.getElementById("close-menu-btn").onclick = () =>
+    document.getElementById("menu-modal").classList.add("hidden");
+
+  document.getElementById("run-btn").onclick = runSimulation;
+
+  document.getElementById("region-filter").onchange = (e) => {
+    state.filters.region = e.target.value;
+    renderActiveView();
+    returnToInfo();
+  };
+
+  document.querySelectorAll(".modal").forEach((m) => {
+    m.addEventListener("click", (e) => {
+      if (e.target === m) m.classList.add("hidden");
+    });
+  });
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+  wireEvents();
+  buildTabs();
+  buildScenarioGrid();
+
+  try {
+    const res = await fetch("data/psgc_names.json?v=" + Date.now());
+    if (res.ok) state.psgcNames = await res.json();
+  } catch (_) {}
+
+  await loadDataset("PN1");
+});
