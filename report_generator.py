@@ -48,11 +48,21 @@ def load_dataset(dataset_key, data_dir="web/data"):
         pos_types = {}
         is_incs = {}
         for pid, info in positions_raw.items():
-            pos_types[str(pid)] = info.get('position_type', 'Unknown')
-            is_incs[str(pid)] = info.get('is_incumbent', True)
+            pid = str(pid)
+            pos_str = str(info.get('position_type', 'Unknown'))
+            is_party = bool(re.search(r'party', pos_str, re.I))
+            
+            # MATCH JS LOGIC: Party list is always incumbent. "False" string is treated as True. Only boolean False is False.
+            if is_party:
+                is_inc = True
+            else:
+                is_inc = info.get('is_incumbent', True) is not False
+
+            pos_types[pid] = pos_str
+            is_incs[pid] = is_inc
             
         nodes['position_type'] = nodes['person_id'].map(pos_types).fillna('Unknown')
-        nodes['is_incumbent'] = nodes['person_id'].map(is_incs).fillna(True).astype(bool)
+        nodes['is_incumbent'] = nodes['person_id'].map(is_incs).fillna(True)
         
         positions_dict = {}
         for _, row in nodes.iterrows():
@@ -122,12 +132,12 @@ def passes_jurisdiction(nodeA, nodeB, posA, posB, jurisdiction):
     if jurisdiction == 'same_lgu':
         if is_natA and is_natB: return True
         if len(psgcA) >= 6 and len(psgcB) >= 6: return psgcA[:6] == psgcB[:6]
-        return psgcA[:4] == psgcB[:4]
+        return len(psgcA) >= 4 and len(psgcB) >= 4 and psgcA[:4] == psgcB[:4]
         
     if jurisdiction in ['vertical_interlock', 'tiered_grid']:
         if is_natA or is_natB: return True
         if len(psgcA) >= 4 and len(psgcB) >= 4: return psgcA[:4] == psgcB[:4]
-        return psgcA[:2] == psgcB[:2]
+        return len(psgcA) >= 2 and len(psgcB) >= 2 and psgcA[:2] == psgcB[:2]
         
     return True
 
@@ -161,7 +171,7 @@ def run_simulation(df_nodes, edges, positions_dict, terms, axes):
             if not passes_jurisdiction(infoA, infoB, posA, posB, jurisdiction): continue
             
             flags += 1
-            disqualified.add(b) # Bar junior entrant to calculate vacancy
+            disqualified.add(b)
 
     # 2. SUCCESSION
     if axes['temporal'] in ['succession', 'both'] and terms:
@@ -177,7 +187,7 @@ def run_simulation(df_nodes, edges, positions_dict, terms, axes):
                 if degree > k_limit: continue
                 
                 flags += 1
-                disqualified.add(t['personId']) # Successor barred
+                disqualified.add(t['personId'])
 
     return {
         'flags': flags,

@@ -89,6 +89,10 @@ function runScenario(state, axes) {
   const kLimit = Number(axes.k) || 2;
   const officeScope = axes.officeScope || "all";
 
+  // Diagnostics tracking
+  let termsLoaded = state.simData?.terms?.length || 0;
+  let successionCandidates = 0;
+
   const isIncumbent = (id) => {
     const posInfo = state.positions[id];
     if (!posInfo) return false;
@@ -143,8 +147,14 @@ function runScenario(state, axes) {
       if (!isOfficeInScope(t.posClass, officeScope)) continue;
 
       const prior = state.simData.terms.filter(
-        (p) => p.electionYear >= 2025 - gap && p.electionYear < 2025 && p.seatId === t.seatId && p.personId !== t.personId
+        (p) =>
+          p.electionYear >= 2025 - gap &&
+          p.electionYear < 2025 &&
+          p.seatId === t.seatId &&
+          p.personId !== t.personId
       );
+
+      if (prior.length > 0) successionCandidates += prior.length;
 
       for (const p of prior) {
         if (!isOfficeInScope(p.posClass, officeScope)) continue;
@@ -174,10 +184,10 @@ function runScenario(state, axes) {
   for (const f of flags) {
     if (f.rule === "SUCCESSION") {
       sucViolations++;
-      disqualifiedSet.add(f.person_b.polId); // Successor always barred
+      disqualifiedSet.add(f.person_b.polId);
     } else {
       simViolations++;
-      disqualifiedSet.add(f.person_b.polId); // Junior entrant barred
+      disqualifiedSet.add(f.person_b.polId);
     }
   }
 
@@ -200,6 +210,8 @@ function runScenario(state, axes) {
       k: kLimit,
       temporal: axes.temporal,
       includePartyList: !!axes.includePartyList,
+      termsLoaded: termsLoaded,
+      successionCandidates: successionCandidates
     },
   };
 }

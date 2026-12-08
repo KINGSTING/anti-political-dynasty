@@ -406,6 +406,13 @@ function renderSimSummary(result, axes) {
         ${sc.reference ? `<em style="color:#7f8c8d;">${sc.reference}</em>` : ""}
       </p>
 
+      <!-- NEW DIAGNOSTICS BLOCK -->
+      <div style="background:#2c3e50; padding:10px; border-radius:4px; font-size:11px; margin-bottom:12px; color:#bdc3c7;">
+        <strong>Diagnostic Data:</strong><br>
+        Historical Terms Loaded: ${s.termsLoaded?.toLocaleString() || 0}<br>
+        Prior Seat Holders Found: ${s.successionCandidates?.toLocaleString() || 0}
+      </div>
+
       <div class="metric-grid">
         <div class="metric-card alert-card">
           <div class="metric-value">${s.disqualifiedCount.toLocaleString()}</div>
