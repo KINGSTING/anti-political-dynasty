@@ -575,3 +575,157 @@ main {
   font-weight: 700;
   text-shadow: 1px 1px 2px #000, 0 0 6px #000;
 }
+/* ============================================================
+   SCENARIO GROUPS (Actual vs Hypothetical)
+   ============================================================ */
+.scenario-group {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 6px;
+  background: rgba(33, 39, 54, 0.6);
+  border-left: 4px solid transparent;
+}
+
+.scenario-group.actual {
+  border-left-color: #3498db;
+  background: rgba(52, 152, 219, 0.06);
+}
+
+.scenario-group.hypothetical {
+  border-left-color: #9b59b6;
+  background: rgba(155, 89, 182, 0.06);
+}
+
+.scenario-group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+
+.scenario-group.actual .scenario-group-header {
+  color: #5dade2;
+}
+
+.scenario-group.hypothetical .scenario-group-header {
+  color: #c39bd3;
+}
+
+.group-indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.scenario-group.actual .group-indicator {
+  background: #3498db;
+  box-shadow: 0 0 6px rgba(52, 152, 219, 0.8);
+}
+
+.scenario-group.hypothetical .group-indicator {
+  background: #9b59b6;
+  box-shadow: 0 0 6px rgba(155, 89, 182, 0.8);
+}
+
+.group-count {
+  font-size: 9px;
+  color: #7f8c8d;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  margin-left: 2px;
+}
+
+/* ─── Scenario Buttons ─────────────────────────────────────── */
+.scenario-btn {
+  background: #2c3e50;
+  color: #bdc3c7;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  padding: 8px 6px;
+  cursor: pointer;
+  font-weight: 600;
+  text-align: center;
+  transition: all 0.15s;
+  font-size: 12px;
+  position: relative;
+}
+
+.scenario-btn.actual {
+  background: rgba(52, 152, 219, 0.12);
+  border-color: rgba(52, 152, 219, 0.35);
+  color: #85c1e9;
+}
+
+.scenario-btn.actual:hover {
+  background: rgba(52, 152, 219, 0.25);
+  border-color: #3498db;
+}
+
+.scenario-btn.actual.active {
+  background: #2980b9;
+  border-color: #3498db;
+  color: #ffffff;
+  box-shadow: 0 0 8px rgba(52, 152, 219, 0.6);
+}
+
+.scenario-btn.hypothetical {
+  background: rgba(155, 89, 182, 0.12);
+  border-color: rgba(155, 89, 182, 0.35);
+  color: #d7bde2;
+}
+
+.scenario-btn.hypothetical:hover {
+  background: rgba(155, 89, 182, 0.25);
+  border-color: #9b59b6;
+}
+
+.scenario-btn.hypothetical.active {
+  background: #8e44ad;
+  border-color: #9b59b6;
+  color: #ffffff;
+  box-shadow: 0 0 8px rgba(155, 89, 182, 0.6);
+}
+
+/* ─── Scenario Reference Cards (sidebar) ──────────────────── */
+.scenario-card.actual {
+  border-left: 3px solid #3498db;
+}
+
+.scenario-card.hypothetical {
+  border-left: 3px solid #9b59b6;
+}
+
+.scenario-card.actual .scenario-id {
+  background: #2980b9;
+}
+
+.scenario-card.hypothetical .scenario-id {
+  background: #8e44ad;
+}
+
+.scenario-ref {
+  font-size: 10px;
+  color: #7f8c8d;
+  font-style: italic;
+  margin-top: 3px;
+}
+
+/* ─── Group section headers in sidebar ─────────────────────── */
+.group-section-header {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  margin: 14px 0 8px 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid #2c3e50;
+}
+
+.group-section-header.actual { color: #5dade2; }
+.group-section-header.hypothetical { color: #c39bd3; }

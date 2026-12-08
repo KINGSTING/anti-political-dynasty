@@ -1,0 +1,11 @@
+Scenario,Label,Group,DQ_Count,DQ_Rate_Pct,Flags
+S1,HB 8389,Actual,76,22.16,130
+S2,SB 1901,Actual,76,22.16,130
+S3,SB 1548/18,Actual,76,22.16,130
+S4,SB 1854,Actual,76,22.16,130
+S5,SB 285,Actual,79,23.03,130
+S6,SB 1558,Actual,76,22.16,130
+S7,SB 1616,Actual,76,22.16,130
+H1,H1,Hypothetical,76,22.16,130
+H2,H2,Hypothetical,76,22.16,130
+H3,H3,Hypothetical,76,22.16,130

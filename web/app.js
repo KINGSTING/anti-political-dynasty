@@ -1,4 +1,4 @@
-// app.js — Overhauled Central Manager (3-View Architecture)
+// app.js — Two-Tier Scenario Architecture (Actual Bills vs Hypothetical)
 
 const DATASET_MODULES = {
   PN1: window.PN1Module,
@@ -20,7 +20,7 @@ const state = {
   simulation: null,
   scenarioCache: null,
   loading: false,
-  activeScenario: "S4",
+  activeScenario: "S1",
   physicsOn: true,
   removedNodes: new Set(),
   filters: { region: "all" },
@@ -39,9 +39,7 @@ async function fetchCSV(url) {
   const text = await res.text();
   return new Promise((resolve, reject) => {
     Papa.parse(text, {
-      header: true,
-      skipEmptyLines: true,
-      dynamicTyping: false,
+      header: true, skipEmptyLines: true, dynamicTyping: false,
       complete: (r) => resolve(r.data),
       error: reject,
     });
@@ -71,52 +69,39 @@ async function buildSimData(datasetKey) {
   const cfg = DATASETS[datasetKey];
   const kinship = buildKinshipFromEdges(state.edges);
   let terms = [];
-
   if (cfg.sim) {
     try {
       const [history, crosswalkRows, seatRows] = await Promise.all([
-        fetchCSV(cfg.sim.history),
-        fetchCSV(cfg.sim.crosswalk),
-        fetchCSV(cfg.sim.seatMeta),
+        fetchCSV(cfg.sim.history), fetchCSV(cfg.sim.crosswalk), fetchCSV(cfg.sim.seatMeta),
       ]);
-
       const perToPol = new Map();
       crosswalkRows.forEach((r) => {
         const per = r.per_id ?? r.person_id;
         const pol = r.pol_id ?? r.polId;
         if (per && pol) perToPol.set(String(per).trim(), String(pol).trim());
       });
-
       const seatMeta = new Map();
-      seatRows.forEach((r) => {
-        if (r.seat_id) seatMeta.set(r.seat_id, classifySeatId(r.seat_id));
-      });
-
+      seatRows.forEach((r) => { if (r.seat_id) seatMeta.set(r.seat_id, classifySeatId(r.seat_id)); });
       terms = buildTermRecords(history, perToPol, seatMeta);
     } catch (e) {
       console.warn(`[${datasetKey}] longitudinal history optional load skipped:`, e.message);
     }
   }
-
   return { kinship, terms };
 }
 
 function calculateGraphMetrics(nodes, edges) {
   if (!nodes || nodes.length === 0) return null;
-
   const adj = new Map();
   nodes.forEach((n) => adj.set(n.person_id, []));
-
   edges.forEach((e) => {
     if (adj.has(e.person_a_id) && adj.has(e.person_b_id)) {
       adj.get(e.person_a_id).push(e.person_b_id);
       adj.get(e.person_b_id).push(e.person_a_id);
     }
   });
-
   const visited = new Set();
   const components = [];
-
   nodes.forEach((n) => {
     if (!visited.has(n.person_id)) {
       const comp = [];
@@ -126,25 +111,18 @@ function calculateGraphMetrics(nodes, edges) {
         const curr = stack.pop();
         comp.push(curr);
         (adj.get(curr) || []).forEach((neigh) => {
-          if (!visited.has(neigh)) {
-            visited.add(neigh);
-            stack.push(neigh);
-          }
+          if (!visited.has(neigh)) { visited.add(neigh); stack.push(neigh); }
         });
       }
       components.push(comp);
     }
   });
-
   components.sort((a, b) => b.length - a.length);
-
   const connectedCount = components.filter((c) => c.length > 1).reduce((acc, c) => acc + c.length, 0);
   const densityPct = ((connectedCount / nodes.length) * 100).toFixed(1);
   const multiNodeClans = components.filter((c) => c.length > 1);
   const avgClanSize = multiNodeClans.length > 0
-    ? (connectedCount / multiNodeClans.length).toFixed(1)
-    : "0.0";
-
+    ? (connectedCount / multiNodeClans.length).toFixed(1) : "0.0";
   const topClans = multiNodeClans.slice(0, 4).map((comp) => {
     const surnameCounts = {};
     comp.forEach((id) => {
@@ -153,20 +131,17 @@ function calculateGraphMetrics(nodes, edges) {
       if (ln.length > 1) surnameCounts[ln] = (surnameCounts[ln] || 0) + 1;
     });
     const topSurnames = Object.keys(surnameCounts)
-      .sort((a, b) => surnameCounts[b] - surnameCounts[a])
-      .slice(0, 2);
-
+      .sort((a, b) => surnameCounts[b] - surnameCounts[a]).slice(0, 2);
     return {
       size: comp.length,
       name: topSurnames.length > 0 ? `${topSurnames.join(" / ")} Clan` : "Kinship Network",
     };
   });
-
   return { densityPct, avgClanSize, topClans, totalClans: multiNodeClans.length };
 }
 
 // ---------------------------------------------------------------------------
-// 2. VIEW ROUTING (PN1 = Network Graph | PN2 & PN3 = Regional Map)
+// 2. VIEW ROUTING
 // ---------------------------------------------------------------------------
 function renderActiveView() {
   const viewMode = DATASETS[state.dataset]?.viewMode || "network";
@@ -182,10 +157,7 @@ function renderActiveView() {
     badge.textContent = "🕸️ Kinship Network Graph";
     renderNetworkGraph();
   } else {
-    if (state.network) {
-      state.network.destroy();
-      state.network = null;
-    }
+    if (state.network) { state.network.destroy(); state.network = null; }
     graphDiv.style.display = "none";
     mapDiv.style.display = "block";
     document.getElementById("empty-state").style.display = "none";
@@ -197,7 +169,6 @@ function renderActiveView() {
 function renderLegend(viewMode) {
   const legend = document.getElementById("legend");
   if (!legend) return;
-
   if (viewMode === "network") {
     const items = ["President", "Vice_President", "Senator", "HOR_Member", "PARTYLIST"];
     legend.innerHTML = items.map((k) => {
@@ -215,7 +186,7 @@ function renderLegend(viewMode) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. VISUALIZATION 1: KINSHIP NETWORK GRAPH (PN1)
+// 3. KINSHIP NETWORK GRAPH
 // ---------------------------------------------------------------------------
 function renderNetworkGraph() {
   const container = document.getElementById("graph");
@@ -250,12 +221,10 @@ function renderNetworkGraph() {
       { nodes: state.nodeDataSet, edges: state.edgeDataSet },
       options
     );
-
     state.network.on("stabilizationIterationsDone", () => {
       state.network.setOptions({ physics: { enabled: false } });
       state.network.fit({ animation: { duration: 800, easingFunction: "easeInOutQuad" } });
     });
-
     state.network.on("click", (params) => {
       if (params.nodes.length > 0) showNodeInfo(params.nodes[0]);
     });
@@ -263,7 +232,7 @@ function renderNetworkGraph() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. VISUALIZATION 2: REGIONAL IMPACT MAP (PN2 & PN3)
+// 4. REGIONAL IMPACT MAP
 // ---------------------------------------------------------------------------
 function initMap() {
   if (map) return;
@@ -279,21 +248,16 @@ function initMap() {
 function getRegionalStats() {
   const dqSet = state.simulation?.disqualified || new Set();
   const regionData = {};
-
   state.nodes.forEach((n) => {
     const psgc = String(n.home_psgc || "").trim();
     const regCode = psgc.substring(0, 2);
     if (psgc.length < 2 || !REGION_CENTERS[regCode]) return;
-
     if (!regionData[regCode]) {
       regionData[regCode] = { code: regCode, name: REGIONS[regCode] || regCode, total: 0, dq: 0 };
     }
     regionData[regCode].total += 1;
-    if (dqSet.has(n.person_id)) {
-      regionData[regCode].dq += 1;
-    }
+    if (dqSet.has(n.person_id)) regionData[regCode].dq += 1;
   });
-
   return regionData;
 }
 
@@ -305,47 +269,31 @@ function renderRegionalMap() {
   const isSim = !!state.simulation;
   const regionData = getRegionalStats();
   const selectedReg = state.filters.region;
-
   const entries = Object.values(regionData).filter((d) =>
     selectedReg === "all" ? true : d.code === selectedReg
   );
-
   const maxCount = Math.max(1, ...entries.map((d) => (isSim ? d.dq : d.total)));
 
   entries.forEach((data) => {
     const displayCount = isSim ? data.dq : data.total;
     if (isSim && displayCount === 0) return;
-
     const center = REGION_CENTERS[data.code];
     const ratio = displayCount / maxCount;
-
     let fillColor = "#3498db";
     if (isSim) {
       fillColor = ratio > 0.6 ? "#c0392b" : ratio > 0.25 ? "#e67e22" : "#f1c40f";
     }
-
-    // Dynamic radius scaled cleanly between 28km and 95km regardless of PN2 vs PN3 volume
     const radius = 28000 + Math.sqrt(ratio) * 67000;
-
     const circle = L.circle(center, {
-      color: fillColor,
-      fillColor,
-      fillOpacity: 0.55,
-      radius,
-      weight: 2,
+      color: fillColor, fillColor, fillOpacity: 0.55, radius, weight: 2,
     }).addTo(mapLayerGroup);
-
     const shortName = data.name.split("—")[0].trim();
     const labelHtml = isSim
       ? `<strong>${shortName}</strong><br><span style="color:#ff7675;font-size:13px;">-${displayCount} DQ'd</span>`
       : `<strong>${shortName}</strong><br><span style="color:#74b9ff;font-size:12px;">${displayCount}</span>`;
-
     circle.bindTooltip(`<div style="text-align:center;color:#fff;">${labelHtml}</div>`, {
-      permanent: true,
-      direction: "center",
-      className: "map-label",
+      permanent: true, direction: "center", className: "map-label",
     });
-
     circle.on("click", () => {
       const nextReg = state.filters.region === data.code ? "all" : data.code;
       state.filters.region = nextReg;
@@ -360,12 +308,11 @@ function renderRegionalMap() {
   } else {
     map.setView([12.8797, 121.7740], 6);
   }
-
   setTimeout(() => map.invalidateSize(), 150);
 }
 
 // ---------------------------------------------------------------------------
-// 5. VISUALIZATION 3: SIDEBAR DASHBOARD & SCENARIO COMPARISON CHART
+// 5. SIDEBAR DASHBOARD
 // ---------------------------------------------------------------------------
 function renderGenInfo() {
   const box = document.getElementById("info-box");
@@ -380,19 +327,18 @@ function renderGenInfo() {
         <ul class="panel-list">
           ${metrics.topClans.map((c, i) => `<li><span>${i + 1}. ${c.name}</span><span class="badge-red">${c.size} officials</span></li>`).join("")}
         </ul>
-      </div>`
-    : "";
+      </div>` : "";
 
-  let scenarioCards = "";
+  const grouped = { actual: [], hypothetical: [] };
   Object.entries(SCENARIOS).forEach(([key, sc]) => {
-    scenarioCards += `
-      <div class="scenario-card">
+    grouped[sc.group].push(`<div class="scenario-card ${sc.group}">
         <div class="scenario-header">
           <span class="scenario-id">${key}</span>
           <span class="scenario-name">${sc.label}</span>
         </div>
         <div class="scenario-details">${sc.desc}</div>
-      </div>`;
+        ${sc.reference ? `<div class="scenario-ref">${sc.reference}</div>` : ""}
+      </div>`);
   });
 
   box.innerHTML = `
@@ -420,22 +366,22 @@ function renderGenInfo() {
     </div>
 
     <div class="info-section" style="margin-top: 22px;">
-      <h3>Policy Scenarios (S1–S8)</h3>
-      <div class="scenario-list">${scenarioCards}</div>
+      <h3>Policy Scenarios</h3>
+      <div class="group-section-header actual">● Actual Bills — 20th Congress (${grouped.actual.length})</div>
+      <div class="scenario-list">${grouped.actual.join("")}</div>
+      <div class="group-section-header hypothetical">● Hypothetical Amendments (${grouped.hypothetical.length})</div>
+      <div class="scenario-list">${grouped.hypothetical.join("")}</div>
     </div>
   `;
 }
 
 function renderSimSummary(result, axes) {
   const box = document.getElementById("info-box");
-  const scenarioLabel = SCENARIOS[state.activeScenario]?.label || "Custom Policy";
+  const sc = SCENARIOS[state.activeScenario] || { label: "Custom Policy", group: "actual" };
   const s = result.summary;
 
-  // Top 5 affected regions list (especially useful for PN2 & PN3)
   const regionalList = Object.values(getRegionalStats())
-    .filter((r) => r.dq > 0)
-    .sort((a, b) => b.dq - a.dq)
-    .slice(0, 5);
+    .filter((r) => r.dq > 0).sort((a, b) => b.dq - a.dq).slice(0, 5);
 
   const regionalHtml = regionalList.length > 0
     ? `<div class="panel-card">
@@ -447,15 +393,17 @@ function renderSimSummary(result, axes) {
               <span class="badge-red">-${r.dq} DQ'd</span>
             </li>`).join("")}
         </ul>
-      </div>`
-    : "";
+      </div>` : "";
+
+  const groupBadge = `<span class="scenario-id" style="background:${SCENARIO_GROUPS[sc.group].accent};">${sc.group.toUpperCase()}</span>`;
 
   box.innerHTML = `
     <div class="info-section">
       <h3>Ex-Ante Simulation Results</h3>
       <p class="dataset-desc" style="margin-bottom: 12px;">
-        <strong>${state.activeScenario}: ${scenarioLabel}</strong><br>
-        k = ${axes.k} &middot; ${axes.temporal} &middot; ${axes.jurisdiction.replace("_", " ")}
+        ${groupBadge} <strong>${state.activeScenario}: ${sc.label}</strong><br>
+        k = ${axes.k} &middot; ${axes.temporal} &middot; ${(axes.jurisdiction || "").replace("_", " ")}<br>
+        ${sc.reference ? `<em style="color:#7f8c8d;">${sc.reference}</em>` : ""}
       </p>
 
       <div class="metric-grid">
@@ -485,9 +433,13 @@ function renderSimSummary(result, axes) {
       </div>
 
       <div style="margin-top: 18px;">
-        <h4 style="color:#95a5a6; font-size:11px; text-transform:uppercase;">Scenario Comparison Matrix (S1–S8)</h4>
+        <h4 style="color:#95a5a6; font-size:11px; text-transform:uppercase;">Scenario Comparison — Actual vs Hypothetical</h4>
         <div class="chart-box">
           <canvas id="scenarioChart"></canvas>
+        </div>
+        <div class="legend" style="position:static; margin-top:6px; padding:4px 0; background:none; border:none; font-size:10px;">
+          <div class="legend-item"><span class="legend-dot" style="background:${SCENARIO_GROUPS.actual.accent}"></span>Actual Bills</div>
+          <div class="legend-item"><span class="legend-dot" style="background:${SCENARIO_GROUPS.hypothetical.accent}"></span>Hypothetical</div>
         </div>
       </div>
 
@@ -507,13 +459,8 @@ function renderSimSummary(result, axes) {
 function drawScenarioChart() {
   const ctx = document.getElementById("scenarioChart");
   if (!ctx || typeof Chart === "undefined") return;
+  if (scenarioChartInstance) { scenarioChartInstance.destroy(); scenarioChartInstance = null; }
 
-  if (scenarioChartInstance) {
-    scenarioChartInstance.destroy();
-    scenarioChartInstance = null;
-  }
-
-  // Cache S1-S8 counts per dataset so switching scenarios is instantaneous
   if (!state.scenarioCache) {
     state.scenarioCache = {};
     Object.entries(SCENARIOS).forEach(([key, sc]) => {
@@ -522,8 +469,8 @@ function drawScenarioChart() {
         k: sc.k,
         jurisdiction: sc.jurisdiction,
         includePartyList: sc.includePartyList,
+        officeScope: sc.officeScope || "all",
         successionGap: sc.successionGap || 3,
-        resolution: "remove_later",
       });
       state.scenarioCache[key] = res.summary.disqualifiedCount;
     });
@@ -531,7 +478,13 @@ function drawScenarioChart() {
 
   const labels = Object.keys(SCENARIOS);
   const dqCounts = labels.map((k) => state.scenarioCache[k] || 0);
-  const bgColors = labels.map((k) => (k === state.activeScenario ? "#e74c3c" : "#34495e"));
+  const groups = labels.map((k) => SCENARIOS[k].group);
+  const bgColors = labels.map((k, i) => {
+    const isActive = k === state.activeScenario;
+    const base = groups[i] === "actual" ? "#3498db" : "#9b59b6";
+    const active = groups[i] === "actual" ? "#5dade2" : "#c39bd3";
+    return isActive ? active : base;
+  });
 
   scenarioChartInstance = new Chart(ctx, {
     type: "bar",
@@ -542,11 +495,12 @@ function drawScenarioChart() {
         data: dqCounts,
         backgroundColor: bgColors,
         borderRadius: 4,
+        borderWidth: labels.map((k) => k === state.activeScenario ? 2 : 0),
+        borderColor: "#ffffff",
       }],
     },
     options: {
-      responsive: true,
-      maintainAspectRatio: false,
+      responsive: true, maintainAspectRatio: false,
       onClick: (_, elements) => {
         if (elements.length > 0) {
           const clickedKey = labels[elements[0].index];
@@ -558,14 +512,20 @@ function drawScenarioChart() {
         legend: { display: false },
         tooltip: {
           callbacks: {
-            title: (items) => `${items[0].label}: ${SCENARIOS[items[0].label]?.label || ""}`,
-            label: (item) => `Disqualified: ${item.raw.toLocaleString()} officials`,
+            title: (items) => {
+              const k = items[0].label;
+              const sc = SCENARIOS[k];
+              return `${k} [${sc.group.toUpperCase()}] — ${sc.label}`;
+            },
+            label: (item) => [
+              `Disqualified: ${item.raw.toLocaleString()} officials`
+            ],
           },
         },
       },
       scales: {
         y: { grid: { color: "#2c3e50" }, ticks: { color: "#95a5a6", font: { size: 10 } } },
-        x: { grid: { display: false }, ticks: { color: "#ecf0f1", font: { weight: "bold", size: 11 } } },
+        x: { grid: { display: false }, ticks: { color: "#ecf0f1", font: { weight: "bold", size: 10 } } },
       },
     },
   });
@@ -574,25 +534,20 @@ function drawScenarioChart() {
 function showNodeInfo(nodeId) {
   const node = state.nodeById.get(nodeId);
   if (!node) return;
-
   const pos = state.positions[nodeId]?.position_type || "Unknown";
   const flagReasons = [];
-
   if (state.simulation?.flags) {
     state.simulation.flags.forEach((f) => {
       if (f.person_a.polId === nodeId || f.person_b.polId === nodeId) {
         const otherId = f.person_a.polId === nodeId ? f.person_b.polId : f.person_a.polId;
         const otherName = state.nodeById.get(otherId)?.full_name_clean || otherId;
-        flagReasons.push(
-          `<div class="flag-reason">
+        flagReasons.push(`<div class="flag-reason">
             <strong>${f.rule}</strong> with ${otherName}<br>
             <span style="color:#bdc3c7;font-size:11px;">Relation: ${f.relation} (Degree ${f.degree})</span>
-          </div>`
-        );
+          </div>`);
       }
     });
   }
-
   const flagHtml = state.simulation
     ? flagReasons.length > 0
       ? `<div class="panel-card" style="border-color:#e74c3c; background:rgba(231,76,60,0.1);">
@@ -631,20 +586,16 @@ function clearSimulation() {
 }
 
 function returnToInfo() {
-  if (state.simulation) {
-    renderSimSummary(state.simulation, state.simulation.axes);
-  } else {
-    renderGenInfo();
-  }
+  if (state.simulation) renderSimSummary(state.simulation, state.simulation.axes);
+  else renderGenInfo();
 }
 
 // ---------------------------------------------------------------------------
-// 6. DATASET LOADING & SIMULATION EXECUTION
+// 6. DATASET LOADING & SIMULATION
 // ---------------------------------------------------------------------------
 async function loadDataset(key) {
   const module = DATASET_MODULES[key];
   if (!module) return;
-
   state.dataset = key;
   state.simData = null;
   state.simulation = null;
@@ -654,7 +605,6 @@ async function loadDataset(key) {
   document.querySelectorAll(".tab").forEach((t) => {
     t.classList.toggle("active", t.dataset.key === key);
   });
-
   document.getElementById("loading-text").textContent = `Loading ${DATASETS[key].label}...`;
   document.getElementById("loading").classList.remove("hidden");
 
@@ -692,13 +642,15 @@ function runSimulation() {
   const suc = document.getElementById("axis-succession").checked;
   const temporal = sim && suc ? "both" : sim ? "simultaneous" : suc ? "succession" : "none";
 
+  const scenarioMeta = SCENARIOS[state.activeScenario] || {};
+
   const axes = {
     temporal,
     k: parseInt(document.getElementById("axis-degree").value, 10) || 4,
     jurisdiction: document.getElementById("axis-jurisdiction").value,
     includePartyList: document.getElementById("axis-partylist").checked,
-    resolution: document.getElementById("axis-resolution").value,
-    successionGap: SCENARIOS[state.activeScenario]?.successionGap || 3,
+    officeScope: scenarioMeta.officeScope || "all",
+    successionGap: scenarioMeta.successionGap || 3,
   };
 
   const result = runScenario(state, axes);
@@ -714,13 +666,14 @@ function runSimulation() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. UI INITIALIZATION & EVENT WIRING
+// 7. UI INITIALIZATION
 // ---------------------------------------------------------------------------
 function applyScenarioPreset(key) {
   const sc = SCENARIOS[key];
   if (!sc) return;
 
   state.activeScenario = key;
+
   document.querySelectorAll(".scenario-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.key === key);
   });
@@ -730,41 +683,62 @@ function applyScenarioPreset(key) {
   document.getElementById("axis-partylist").checked = !!sc.includePartyList;
   document.getElementById("axis-degree").value = String(sc.k);
   document.getElementById("axis-jurisdiction").value = sc.jurisdiction;
-  document.getElementById("scenario-desc-banner").textContent = `${key} (${sc.label}): ${sc.desc}`;
-}
 
-function buildTabs() {
-  const container = document.getElementById("dataset-tabs");
-  container.innerHTML = "";
-  Object.keys(DATASETS).forEach((key, index) => {
-    const btn = document.createElement("button");
-    btn.className = "tab" + (index === 0 ? " active" : "");
-    btn.textContent = DATASETS[key].label;
-    btn.dataset.key = key;
-    btn.onclick = () => loadDataset(key);
-    container.appendChild(btn);
-  });
+  const groupMeta = SCENARIO_GROUPS[sc.group] || SCENARIO_GROUPS.actual;
+  const banner = document.getElementById("scenario-desc-banner");
+  banner.style.borderLeftColor = groupMeta.accent;
+  banner.innerHTML = `<span class="scenario-id" style="background:${groupMeta.accent};">${key}</span>
+    <strong>${sc.label}</strong> — ${sc.desc}
+    ${sc.reference ? `<br><span class="scenario-ref">${sc.reference}</span>` : ""}`;
 }
 
 function buildScenarioGrid() {
   const grid = document.getElementById("scenario-grid");
   grid.innerHTML = "";
+
+  const grouped = { actual: [], hypothetical: [] };
   Object.entries(SCENARIOS).forEach(([key, sc]) => {
-    const btn = document.createElement("button");
-    btn.className = "scenario-btn" + (key === state.activeScenario ? " active" : "");
-    btn.textContent = key;
-    btn.dataset.key = key;
-    btn.title = sc.label;
-    btn.onclick = () => applyScenarioPreset(key);
-    grid.appendChild(btn);
+    grouped[sc.group].push({ key, sc });
   });
+
+  ["actual", "hypothetical"].forEach((groupKey) => {
+    const items = grouped[groupKey];
+    if (items.length === 0) return;
+
+    const groupMeta = SCENARIO_GROUPS[groupKey];
+    const groupEl = document.createElement("div");
+    groupEl.className = `scenario-group ${groupKey}`;
+    groupEl.innerHTML = `
+      <div class="scenario-group-header">
+        <span class="group-indicator"></span>
+        <span>${groupMeta.label}</span>
+        <span class="group-count">(${items.length} scenarios)</span>
+      </div>
+      <div class="scenario-grid"></div>
+    `;
+
+    const btnContainer = groupEl.querySelector(".scenario-grid");
+
+    items.forEach(({ key, sc }) => {
+      const btn = document.createElement("button");
+      btn.className = `scenario-btn ${groupKey}` + (key === state.activeScenario ? " active" : "");
+      btn.textContent = sc.shortLabel || key;
+      btn.dataset.key = key;
+      btn.dataset.group = groupKey;
+      btn.title = `${sc.label} — ${sc.desc}`;
+      btn.onclick = () => applyScenarioPreset(key);
+      btnContainer.appendChild(btn);
+    });
+
+    grid.appendChild(groupEl);
+  });
+
   applyScenarioPreset(state.activeScenario);
 }
 
 function populateRegionFilter() {
   const headerSel = document.getElementById("region-filter");
   headerSel.innerHTML = '<option value="all">All Regions (Nationwide)</option>';
-
   Object.entries(REGIONS)
     .filter(([code]) => code !== "19")
     .sort((a, b) => a[0].localeCompare(b[0]))
@@ -779,18 +753,14 @@ function populateRegionFilter() {
 function wireEvents() {
   document.getElementById("open-menu-btn").onclick = () =>
     document.getElementById("menu-modal").classList.remove("hidden");
-
   document.getElementById("close-menu-btn").onclick = () =>
     document.getElementById("menu-modal").classList.add("hidden");
-
   document.getElementById("run-btn").onclick = runSimulation;
-
   document.getElementById("region-filter").onchange = (e) => {
     state.filters.region = e.target.value;
     renderActiveView();
     returnToInfo();
   };
-
   document.querySelectorAll(".modal").forEach((m) => {
     m.addEventListener("click", (e) => {
       if (e.target === m) m.classList.add("hidden");
@@ -802,11 +772,22 @@ document.addEventListener("DOMContentLoaded", async () => {
   wireEvents();
   buildTabs();
   buildScenarioGrid();
-
   try {
     const res = await fetch("data/psgc_names.json?v=" + Date.now());
     if (res.ok) state.psgcNames = await res.json();
   } catch (_) {}
-
   await loadDataset("PN1");
 });
+
+function buildTabs() {
+  const container = document.getElementById("dataset-tabs");
+  container.innerHTML = "";
+  Object.keys(DATASETS).forEach((key, index) => {
+    const btn = document.createElement("button");
+    btn.className = "tab" + (index === 0 ? " active" : "");
+    btn.textContent = DATASETS[key].label;
+    btn.dataset.key = key;
+    btn.onclick = () => loadDataset(key);
+    container.appendChild(btn);
+  });
+}

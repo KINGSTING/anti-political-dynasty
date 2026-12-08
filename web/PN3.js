@@ -1,14 +1,5 @@
 // PN3.js — Intra-Local Municipal Module (pre-clustered for performance)
-//
-// Strategy: PN3 has ~17,805 officials. Rendering them raw with vis.js physics
-// crashes the browser. This module pre-aggregates the kinship graph into
-// dynasty clusters using union-find, then renders clusters (plus small
-// singleton groups) on a static grid layout with physics disabled.
-
 window.PN3Module = {
-  // ---------------------------------------------------------------------------
-  // Position normalization
-  // ---------------------------------------------------------------------------
   normalizePosition(posStr) {
     if (!posStr) return "Unknown";
     const upper = String(posStr).toUpperCase().trim();
@@ -30,9 +21,6 @@ window.PN3Module = {
     return "Unknown";
   },
 
-  // ---------------------------------------------------------------------------
-  // Data loading
-  // ---------------------------------------------------------------------------
   async loadData(state) {
     const cfg = DATASETS.PN3;
     const [nodes, edges] = await Promise.all([
@@ -76,14 +64,11 @@ window.PN3Module = {
     state.positions = positions;
     state.removedNodes = new Set();
     state.simulation = null;
-    state.clusterMembers = null; // invalidate any cached clusters
+    state.clusterMembers = null;
 
     this._processEdges(state);
   },
 
-  // ---------------------------------------------------------------------------
-  // Filtering (region scope + edge confidence + connectivity)
-  // ---------------------------------------------------------------------------
   getFilteredGraph(state, dqSet) {
     const regionCode = state.filters.region;
     const regionScopeSet = new Set();
@@ -91,7 +76,9 @@ window.PN3Module = {
     state.nodes.forEach((n) => {
       const reg = (n.home_psgc || "").substring(0, 2);
       const pos = state.positions[n.person_id]?.position_type || "";
-      const isNational = ["President", "Vice_President", "Senator", "HOR_Member"].includes(pos);
+      
+      // FIXED: Added HOR|Representative|Congressman|MEMBER_HOUSE to force map visibility
+      const isNational = /President|Vice|Senator|Party|HOR|Representative|Congressman|MEMBER_HOUSE/i.test(pos);
 
       if (isNational || regionCode === "all" || reg === regionCode) {
         regionScopeSet.add(n.person_id);
@@ -110,8 +97,6 @@ window.PN3Module = {
       connectedIds.add(e.person_b_id);
     });
 
-    // Keep nodes that are either inside the region scope AND connected,
-    // or that are external endpoints of an edge connecting to the region.
     const renderSet = new Set(regionScopeSet);
     edges.forEach((e) => {
       if (connectedIds.has(e.person_a_id) && regionScopeSet.has(e.person_b_id)) renderSet.add(e.person_a_id);
@@ -128,9 +113,6 @@ window.PN3Module = {
     return { nodes, edges };
   },
 
-  // ---------------------------------------------------------------------------
-  // Vis.js node/edge mappers (used for singletons)
-  // ---------------------------------------------------------------------------
   mapNode(n, state, dqSet) {
     const posMeta = POSITION_META[state.positions[n.person_id]?.position_type] || POSITION_META.Unknown;
     const isDQ = dqSet.has(n.person_id);
@@ -138,7 +120,7 @@ window.PN3Module = {
     return {
       id: n.person_id,
       label: label,
-      originalLabel: label, // preserved so the zoom handler can restore it
+      originalLabel: label,
       shape: posMeta.shape,
       size: isDQ ? posMeta.size + 5 : posMeta.size,
       color: isDQ
@@ -164,9 +146,6 @@ window.PN3Module = {
     };
   },
 
-  // ---------------------------------------------------------------------------
-  // Physics options — only used if someone renders raw nodes (fallback path)
-  // ---------------------------------------------------------------------------
   getPhysicsOptions(physicsOn) {
     return {
       layout: { improvedLayout: true, randomSeed: 42 },
@@ -199,19 +178,9 @@ window.PN3Module = {
     };
   },
 
-  // ---------------------------------------------------------------------------
-  // PUBLIC ENTRY POINT — used by renderGraph()
-  // ---------------------------------------------------------------------------
-  // Returns { nodes, edges, physicsEnabled } where nodes are already positioned
-  // and pinned. Never run physics on the result.
-  //
-  //   const { nodes, edges, physicsEnabled } = PN3Module.getRenderGraph(state, dqSet, flaggedKeys);
-  //   options.physics.enabled = physicsEnabled; // false for clusters
-    getRenderGraph(state, dqSet = new Set(), flaggedKeys = new Set()) {
+  getRenderGraph(state, dqSet = new Set(), flaggedKeys = new Set()) {
     const { nodes, edges } = this.getFilteredGraph(state, dqSet);
     
-    // HYBRID LOGIC: If the region is small, use normal physics.
-    // If it's huge (like "All Regions"), cluster it.
     if (nodes.length < 400) {
       console.log(`[PN3] Rendering ${nodes.length} raw nodes with physics.`);
       const visNodes = nodes.map(n => this.mapNode(n, state, dqSet));
@@ -219,7 +188,6 @@ window.PN3Module = {
       return { nodes: visNodes, edges: visEdges, physicsEnabled: true };
     }
 
-    // Otherwise, fallback to clustering
     const { nodes: visNodes, edges: visEdges } = this._buildClusterGraph(state, dqSet, flaggedKeys);
     const laidOut = this._computeStaticLayout(visNodes);
     return {
@@ -229,9 +197,6 @@ window.PN3Module = {
     };
   },
 
-  // ---------------------------------------------------------------------------
-  // INTERNAL: Union-Find + cluster aggregation
-  // ---------------------------------------------------------------------------
   _buildClusterGraph(state, dqSet = new Set(), flaggedKeys = new Set()) {
     const { nodes, edges } = this.getFilteredGraph(state, dqSet);
 
@@ -240,13 +205,8 @@ window.PN3Module = {
       return { nodes: [], edges: [] };
     }
 
-    // Adaptive threshold: bigger graph → higher cluster threshold
-    // (fewer singletons, more aggregation → smaller vis dataset)
-    const minClusterSize = nodes.length > 2000 ? 8
-      : nodes.length > 500 ? 5
-      : 3;
+    const minClusterSize = nodes.length > 2000 ? 8 : nodes.length > 500 ? 5 : 3;
 
-    // ---- Union-Find over the kinship graph ----
     const parent = {};
     nodes.forEach((n) => { parent[n.person_id] = n.person_id; });
     const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
@@ -261,7 +221,6 @@ window.PN3Module = {
       }
     });
 
-    // ---- Group nodes into connected components ----
     const components = new Map();
     nodes.forEach((n) => {
       const root = find(n.person_id);
@@ -269,14 +228,12 @@ window.PN3Module = {
       components.get(root).push(n);
     });
 
-    // ---- Build vis nodes ----
     const nodeToCluster = {};
     const clusterMembers = {};
     const visNodes = [];
 
     for (const [root, members] of components.entries()) {
       if (members.length < minClusterSize) {
-        // Render individual officials
         members.forEach((m) => {
           const visNode = this.mapNode(m, state, dqSet);
           visNodes.push(visNode);
@@ -285,12 +242,10 @@ window.PN3Module = {
         continue;
       }
 
-      // ---- Render as a cluster bubble ----
       const clusterId = `c_${root}`;
       clusterMembers[clusterId] = members.map((m) => m.person_id);
       members.forEach((m) => { nodeToCluster[m.person_id] = clusterId; });
 
-      // Dominant position for the label
       const posCount = {};
       members.forEach((m) => {
         const pos = state.positions[m.person_id]?.position_type || "Unknown";
@@ -298,7 +253,6 @@ window.PN3Module = {
       });
       const topPos = Object.entries(posCount).sort((a, b) => b[1] - a[1])[0]?.[0] || "Mixed";
 
-      // Flag the cluster if any of its members got DQ'd by simulation
       const hasDQ = members.some((m) => dqSet.has(m.person_id));
 
       const labelText = `${members.length} officials\n${topPos}`;
@@ -325,7 +279,6 @@ window.PN3Module = {
       });
     }
 
-    // ---- Rebuild edges at cluster level (deduplicated) ----
     const edgeMap = new Map();
     edges.forEach((e) => {
       const ca = nodeToCluster[e.person_a_id];
@@ -346,7 +299,6 @@ window.PN3Module = {
       });
     });
 
-    // Cache for drill-down
     state.clusterMembers = clusterMembers;
 
     console.log(
@@ -360,11 +312,7 @@ window.PN3Module = {
     };
   },
 
-  // ---------------------------------------------------------------------------
-  // INTERNAL: Deterministic static grid layout (no physics required)
-  // ---------------------------------------------------------------------------
   _computeStaticLayout(visNodes) {
-    // Sort biggest clusters first so they land top-left (visual hierarchy)
     const sorted = visNodes.slice().sort((a, b) => {
       const sa = a._memberCount || 1;
       const sb = b._memberCount || 1;
@@ -378,21 +326,17 @@ window.PN3Module = {
     return sorted.map((n, i) => {
       const col = i % cols;
       const row = Math.floor(i / cols);
-      // Deterministic jitter so it doesn't look like a spreadsheet
       const jx = ((i * 37) % 20) - 10;
       const jy = ((i * 53) % 16) - 8;
       return {
         ...n,
         x: col * spacingX + jx,
         y: row * spacingY + jy,
-        fixed: { x: true, y: true }, // pin — physics can't move it
+        fixed: { x: true, y: true },
       };
     });
   },
 
-  // ---------------------------------------------------------------------------
-  // Edge probability normalization
-  // ---------------------------------------------------------------------------
   _processEdges(state) {
     state.edges.forEach((e) => {
       const prob = parseFloat(e.probability);

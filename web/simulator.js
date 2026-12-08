@@ -41,48 +41,39 @@ function buildTermRecords(history, perToPol, seatMeta) {
     if (!seat || !seat.posClass) continue;
     const termLen = TERM_LENGTH[seat.posClass] || 3;
     out.push({
-      personId: pol,
-      perId: h.person_id,
-      seatId: h.seat_id,
-      posClass: seat.posClass,
-      geo: seat.geo,
-      chamber: seat.chamber,
-      electionYear: year,
-      termStart: year,
-      termEnd: year + termLen,
+      personId: pol, perId: h.person_id, seatId: h.seat_id, posClass: seat.posClass,
+      geo: seat.geo, chamber: seat.chamber, electionYear: year, termStart: year, termEnd: year + termLen,
     });
   }
   return out;
 }
 
-/**
- * Evaluates whether two officials fall within the bill's jurisdictional scope.
- */
+const BARANGAY_POSITION_RE = /barangay|punong|sk_|sangguniang[_\s]?kabataan/i;
+
+function isOfficeInScope(posType, officeScope) {
+  if (!officeScope || officeScope === "all" || officeScope === "include_barangay") return true;
+  if (officeScope === "exclude_barangay") return !BARANGAY_POSITION_RE.test(String(posType || ""));
+  return true;
+}
+
 function passesJurisdiction(nodeA, nodeB, posA, posB, jurisdiction) {
   if (!jurisdiction || jurisdiction === "nationwide_blanket") return true;
 
   const psgcA = String(nodeA?.home_psgc || "").trim();
   const psgcB = String(nodeB?.home_psgc || "").trim();
-  const natPositions = new Set(["President", "Vice_President", "Senator", "PARTYLIST"]);
-  const isNatA = natPositions.has(posA);
-  const isNatB = natPositions.has(posB);
+  
+  const isNatA = /President|Vice|Senator|Party|HOR|Representative|Congressman|MEMBER_HOUSE/i.test(String(posA || ""));
+  const isNatB = /President|Vice|Senator|Party|HOR|Representative|Congressman|MEMBER_HOUSE/i.test(String(posB || ""));
 
   if (jurisdiction === "same_lgu") {
-    // Both national in same chamber OR both in the exact same city/municipality/province (6-digit PSGC)
-    if (isNatA && isNatB) return posA === posB;
-    if (psgcA.length >= 6 && psgcB.length >= 6) {
-      return psgcA.substring(0, 6) === psgcB.substring(0, 6);
-    }
+    if (isNatA && isNatB) return true; 
+    if (psgcA.length >= 6 && psgcB.length >= 6) return psgcA.substring(0, 6) === psgcB.substring(0, 6);
     return psgcA.length >= 4 && psgcA.substring(0, 4) === psgcB.substring(0, 4);
   }
 
-  if (jurisdiction === "vertical_interlock") {
-    // National officials interlock vertically with any local official;
-    // Local/District officials interlock within the same province (4-digit PSGC).
+  if (jurisdiction === "tiered_grid" || jurisdiction === "vertical_interlock") {
     if (isNatA || isNatB) return true;
-    if (psgcA.length >= 4 && psgcB.length >= 4) {
-      return psgcA.substring(0, 4) === psgcB.substring(0, 4);
-    }
+    if (psgcA.length >= 4 && psgcB.length >= 4) return psgcA.substring(0, 4) === psgcB.substring(0, 4);
     return psgcA.substring(0, 2) === psgcB.substring(0, 2);
   }
 
@@ -94,18 +85,19 @@ function runScenario(state, axes) {
   const disqualifiedSet = new Set();
   const seen = new Set();
 
-  const resolution = axes.resolution || "remove_later";
   const jurisdiction = axes.jurisdiction || "vertical_interlock";
   const kLimit = Number(axes.k) || 2;
+  const officeScope = axes.officeScope || "all";
 
   const isIncumbent = (id) => {
     const posInfo = state.positions[id];
     if (!posInfo) return false;
-    // In PN1, all nodes in the incumbent list default to active unless explicitly false
+    const posStr = String(posInfo.position_type || "");
+    if (/party/i.test(posStr)) return true;
     return posInfo.is_incumbent !== false;
   };
 
-  // 1. SIMULTANEOUS PROHIBITION
+  // 1. SIMULTANEOUS
   if (axes.temporal === "simultaneous" || axes.temporal === "both") {
     state.edges.forEach((e) => {
       const a = e.person_a_id;
@@ -118,15 +110,15 @@ function runScenario(state, axes) {
       const posA = state.positions[a]?.position_type || "Unknown";
       const posB = state.positions[b]?.position_type || "Unknown";
 
-      if (!axes.includePartyList && (posA === "PARTYLIST" || posB === "PARTYLIST")) {
-        return;
-      }
+      if (!isOfficeInScope(posA, officeScope) || !isOfficeInScope(posB, officeScope)) return;
+
+      const isPartyListA = /party/i.test(String(posA || ""));
+      const isPartyListB = /party/i.test(String(posB || ""));
+      if (!axes.includePartyList && (isPartyListA || isPartyListB)) return;
 
       const nodeA = state.nodeById?.get(a);
       const nodeB = state.nodeById?.get(b);
-      if (!passesJurisdiction(nodeA, nodeB, posA, posB, jurisdiction)) {
-        return;
-      }
+      if (!passesJurisdiction(nodeA, nodeB, posA, posB, jurisdiction)) return;
 
       const key = `SIMULTANEOUS|${pairKey(a, b)}`;
       if (seen.has(key)) return;
@@ -134,66 +126,58 @@ function runScenario(state, axes) {
 
       flags.push({
         rule: "SIMULTANEOUS",
-        person_a: { polId: a, seat: "Current", electionYear: 2025, positionClass: posA },
-        person_b: { polId: b, seat: "Current", electionYear: 2025, positionClass: posB },
+        person_a: { polId: a, positionClass: posA },
+        person_b: { polId: b, positionClass: posB },
         relation: link.relation,
         degree: link.degree,
-        groupKey: jurisdiction,
       });
     });
   }
 
-  // 2. IMMEDIATE SUCCESSION & COOLING-OFF PROHIBITION
+  // 2. SUCCESSION
   if ((axes.temporal === "succession" || axes.temporal === "both") && state.simData?.terms?.length) {
     const target = state.simData.terms.filter((r) => r.termStart <= 2025 && 2025 <= r.termEnd);
     const gap = axes.successionGap || 3;
 
     for (const t of target) {
+      if (!isOfficeInScope(t.posClass, officeScope)) continue;
+
       const prior = state.simData.terms.filter(
-        (p) =>
-          p.electionYear >= 2025 - gap &&
-          p.electionYear < 2025 &&
-          p.seatId === t.seatId &&
-          p.personId !== t.personId
+        (p) => p.electionYear >= 2025 - gap && p.electionYear < 2025 && p.seatId === t.seatId && p.personId !== t.personId
       );
 
       for (const p of prior) {
+        if (!isOfficeInScope(p.posClass, officeScope)) continue;
+
         const link = state.simData.kinship.get(pairKey(t.personId, p.personId));
         if (!link || link.degree > kLimit) continue;
 
         const key = `SUCCESSION|${pairKey(t.personId, p.personId)}|${t.seatId}`;
-        if (seen.has(key)) return;
+        if (seen.has(key)) continue;
         seen.add(key);
 
         flags.push({
           rule: "SUCCESSION",
-          person_a: { polId: p.personId, seat: p.seatId, electionYear: p.electionYear, positionClass: p.posClass },
-          person_b: { polId: t.personId, seat: t.seatId, electionYear: t.electionYear, positionClass: t.posClass },
+          person_a: { polId: p.personId, positionClass: p.posClass },
+          person_b: { polId: t.personId, positionClass: t.posClass },
           relation: link.relation,
           degree: link.degree,
-          groupKey: t.seatId,
         });
       }
     }
   }
 
-  // 3. APPLY DISQUALIFICATION RESOLUTION
+  // 3. APPLY PENALTY (Standard: Bar junior entrant)
   let simViolations = 0;
   let sucViolations = 0;
 
   for (const f of flags) {
     if (f.rule === "SUCCESSION") {
       sucViolations++;
-      disqualifiedSet.add(f.person_b.polId); // Bar the successor
+      disqualifiedSet.add(f.person_b.polId); // Successor always barred
     } else {
       simViolations++;
-      if (resolution === "remove_all") {
-        disqualifiedSet.add(f.person_a.polId);
-        disqualifiedSet.add(f.person_b.polId);
-      } else {
-        // Default ("remove_later"): bar person_b (incoming/junior entrant)
-        disqualifiedSet.add(f.person_b.polId);
-      }
+      disqualifiedSet.add(f.person_b.polId); // Junior entrant barred
     }
   }
 
@@ -211,6 +195,11 @@ function runScenario(state, axes) {
       successionCount: sucViolations,
       disqualifiedCount: disqualifiedSet.size,
       dqRate,
+      officeScope,
+      jurisdiction,
+      k: kLimit,
+      temporal: axes.temporal,
+      includePartyList: !!axes.includePartyList,
     },
   };
 }

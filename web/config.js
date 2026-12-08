@@ -2,7 +2,6 @@
  * Dataset, Geography, Position, and Scenario Configurations
  */
 
-// Shared longitudinal files for succession & term-limit modeling across all tiers
 const SHARED_SIM_FILES = {
   history:   "data/electoral_history.csv",
   crosswalk: "data/per_to_pol.csv",
@@ -60,24 +59,12 @@ const REGIONS = {
 };
 
 const REGION_CENTERS = {
-  "01": [17.6, 120.6],
-  "02": [17.6, 121.8],
-  "03": [15.3, 120.8],
-  "04": [14.1, 121.3],
-  "05": [13.4, 123.3],
-  "06": [11.0, 122.5],
-  "07": [10.3, 123.8],
-  "08": [11.2, 125.0],
-  "09": [7.8, 122.5],
-  "10": [8.0, 124.9],
-  "11": [7.1, 125.6],
-  "12": [6.5, 124.8],
-  "13": [14.6, 121.0],
-  "14": [17.0, 121.0],
-  "15": [6.9, 124.2],
-  "16": [8.8, 125.5],
-  "17": [12.0, 120.5],
-  "19": [6.9, 124.2],
+  "01": [17.6, 120.6], "02": [17.6, 121.8], "03": [15.3, 120.8],
+  "04": [14.1, 121.3], "05": [13.4, 123.3], "06": [11.0, 122.5],
+  "07": [10.3, 123.8], "08": [11.2, 125.0], "09": [7.8, 122.5],
+  "10": [8.0, 124.9],  "11": [7.1, 125.6],  "12": [6.5, 124.8],
+  "13": [14.6, 121.0], "14": [17.0, 121.0], "15": [6.9, 124.2],
+  "16": [8.8, 125.5],  "17": [12.0, 120.5], "19": [6.9, 124.2],
 };
 
 const POSITION_META = {
@@ -93,70 +80,141 @@ const POSITION_META = {
   Unknown:         { shape: "dot",          color: "#95A5A6", border: "#7F8C8D", size: 10, label: "Other Official" },
 };
 
+const SCENARIO_GROUPS = {
+  actual: {
+    label: "Actual Bills — 20th Congress",
+    accent: "#3498db",
+    desc: "Parameterized from filed/pending legislative text.",
+  },
+  hypothetical: {
+    label: "Hypothetical Amendments",
+    accent: "#9b59b6",
+    desc: "Counterfactual policy refinements proposed as evidence-backed recommendations.",
+  },
+};
+
 const SCENARIOS = {
+  // ─── ACTUAL BILLS (20th Congress) ──────────────────────────────────────
   S1: {
-    label: "HB 8389 Baseline",
+    label: "HB 8389 — House Baseline",
+    shortLabel: "HB 8389",
+    group: "actual",
+    reference: "House Bill No. 8389",
     k: 2,
     temporal: "simultaneous",
     jurisdiction: "same_lgu",
     includePartyList: false,
-    desc: "2nd civil degree; simultaneous holding only within the same LGU/chamber; Party-List exempt."
+    officeScope: "all",
+    desc: "2nd degree; simultaneous only; same LGU/chamber; Party-List exempt.",
   },
   S2: {
-    label: "HB 8389 + Succession",
+    label: "SB 1901 — Senate Committee Standard",
+    shortLabel: "SB 1901",
+    group: "actual",
+    reference: "Senate Bill No. 1901",
+    k: 2,
+    temporal: "both",
+    jurisdiction: "vertical_interlock",
+    includePartyList: true,
+    officeScope: "all",
+    desc: "2nd degree; simultaneous & succession; vertical interlock; Party-List included.",
+  },
+  S3: {
+    label: "SB 1548 / SB 18 — 4th-Degree Reform",
+    shortLabel: "SB 1548",
+    group: "actual",
+    reference: "SB 1548 / SB 18",
+    k: 4,
+    temporal: "both",
+    jurisdiction: "vertical_interlock",
+    includePartyList: true,
+    officeScope: "all",
+    desc: "4th degree (cousins); simultaneous & succession; vertical interlock; Party-List included.",
+  },
+  S4: {
+    label: "SB 1854 — Nationwide Cross-Level Ban",
+    shortLabel: "SB 1854",
+    group: "actual",
+    reference: "Senate Bill No. 1854",
+    k: 2,
+    temporal: "both",
+    jurisdiction: "nationwide_blanket",
+    includePartyList: true,
+    officeScope: "all",
+    desc: "2nd degree; nationwide blanket; Party-List included.",
+  },
+  S5: {
+    label: "SB 285 — Barangay-Inclusive Grid",
+    shortLabel: "SB 285",
+    group: "actual",
+    reference: "Senate Bill No. 285",
+    k: 2,
+    temporal: "both",
+    jurisdiction: "tiered_grid",
+    includePartyList: true,
+    officeScope: "include_barangay",
+    desc: "2nd degree; tiered grid; Party-List included; barangay-inclusive.",
+  },
+  S6: {
+    label: "SB 1558 — 3rd-Degree Reform",
+    shortLabel: "SB 1558",
+    group: "actual",
+    reference: "Senate Bill No. 1558",
+    k: 3,
+    temporal: "simultaneous",
+    jurisdiction: "vertical_interlock",
+    includePartyList: false,
+    officeScope: "all",
+    desc: "3rd degree (uncles/aunts); simultaneous only; Party-List exempt.",
+  },
+  S7: {
+    label: "SB 1616 — Barangay-Exempt",
+    shortLabel: "SB 1616",
+    group: "actual",
+    reference: "Senate Bill No. 1616",
+    k: 2,
+    temporal: "both",
+    jurisdiction: "vertical_interlock",
+    includePartyList: false,
+    officeScope: "exclude_barangay",
+    desc: "2nd degree; simultaneous & succession; barangay exempt; Party-List exempt.",
+  },
+
+  // ─── HYPOTHETICAL AMENDMENTS ──────────────────────────────────────────
+  H1: {
+    label: "HB 8389 + Succession Ban",
+    shortLabel: "H1",
+    group: "hypothetical",
+    reference: "Counterfactual extension of HB 8389",
     k: 2,
     temporal: "both",
     jurisdiction: "same_lgu",
     includePartyList: false,
-    desc: "2nd civil degree; bans simultaneous holding and immediate succession within the same LGU/chamber."
+    officeScope: "all",
+    desc: "Adds succession ban to HB 8389.",
   },
-  S3: {
-    label: "Senate Moderate (Vertical)",
+  H2: {
+    label: "Vertical-Only Simultaneous Standard",
+    shortLabel: "H2",
+    group: "hypothetical",
+    reference: "Counterfactual moderate compromise",
     k: 2,
     temporal: "simultaneous",
     jurisdiction: "vertical_interlock",
     includePartyList: true,
-    desc: "2nd civil degree; simultaneous ban extended across vertical national-local district interlocks."
+    officeScope: "all",
+    desc: "Closes cross-tier capture without banning succession.",
   },
-  S4: {
-    label: "Senate Committee Standard",
-    k: 2,
-    temporal: "both",
-    jurisdiction: "vertical_interlock",
-    includePartyList: true,
-    desc: "2nd civil degree; bans simultaneous & immediate succession across vertical interlocks + Party-List."
-  },
-  S5: {
-    label: "Expanded Kinship (3rd Degree)",
+  H3: {
+    label: "Expanded 3rd-Degree Vertical Reform",
+    shortLabel: "H3",
+    group: "hypothetical",
+    reference: "Counterfactual hybrid of SB 1558 & SB 1901",
     k: 3,
     temporal: "both",
     jurisdiction: "vertical_interlock",
     includePartyList: true,
-    desc: "Extends prohibition to 3rd civil degree (uncles, aunts, nieces, nephews) with vertical interlock ban."
-  },
-  S6: {
-    label: "Comprehensive Reform (4th Degree)",
-    k: 4,
-    temporal: "both",
-    jurisdiction: "vertical_interlock",
-    includePartyList: true,
-    desc: "Extends prohibition to 4th civil degree (first cousins) across simultaneous & succession modes."
-  },
-  S7: {
-    label: "Nationwide 2nd Degree",
-    k: 2,
-    temporal: "both",
-    jurisdiction: "nationwide_blanket",
-    includePartyList: true,
-    desc: "2nd civil degree blanket ban across the entire Philippines regardless of LGU or jurisdiction."
-  },
-  S8: {
-    label: "Maximalist Reform (SK Standard)",
-    k: 4,
-    temporal: "both",
-    jurisdiction: "nationwide_blanket",
-    includePartyList: true,
-    successionGap: 6,
-    desc: "4th civil degree nationwide blanket ban with a 1-term (6-year) cooling-off buffer."
+    officeScope: "all",
+    desc: "Captures collateral relatives without 4th-degree burden.",
   },
 };

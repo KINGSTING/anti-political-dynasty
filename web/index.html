@@ -40,10 +40,7 @@
   <div id="canvas-container">
     <button class="floating-menu-btn" id="open-menu-btn" title="Configure Policy Simulation">☰</button>
 
-    <!-- View 1: Network Graph (PN1 Only) -->
     <div id="graph"></div>
-
-    <!-- View 2: Regional Impact Map (PN2 & PN3) -->
     <div id="map" style="display: none;"></div>
 
     <div id="empty-state" style="display: none;">
@@ -59,7 +56,6 @@
     <div id="legend" class="legend"></div>
   </div>
 
-  <!-- View 3: Decision Support Dashboard & Scenario Chart -->
   <aside id="info-box"></aside>
 </main>
 
@@ -72,7 +68,7 @@
     </div>
 
     <div class="modal-body">
-      <label class="modal-section-label">1. Preset Legislative Bills (S1–S8)</label>
+      <label class="modal-section-label">1. Preset Legislative Bills</label>
       <div class="scenario-grid" id="scenario-grid"></div>
       <div id="scenario-desc-banner" class="scenario-banner"></div>
 
@@ -96,15 +92,8 @@
           <select id="axis-jurisdiction">
             <option value="same_lgu">Same LGU / Chamber</option>
             <option value="vertical_interlock" selected>Vertical District Interlock</option>
+            <option value="tiered_grid">Tiered Grid (Barangay-Inclusive)</option>
             <option value="nationwide_blanket">Nationwide Blanket</option>
-          </select>
-        </div>
-
-        <div class="axis-select">
-          <span>Disqualification Rule:</span>
-          <select id="axis-resolution">
-            <option value="remove_later" selected>Bar Incoming / Junior</option>
-            <option value="remove_all">Bar All Violators</option>
           </select>
         </div>
       </div>

@@ -1,4 +1,3 @@
-
 /**
  * PN2.js — Dataset Module for Tier 2 (National + Local)
  */
@@ -75,7 +74,6 @@ window.PN2Module = {
         for (const row of nodesCSV) {
             const posInfo = positionsData[row.person_id] || {};
 
-            // Fallback: parse position from the seat column if JSON is missing it.
             let rawPos = posInfo.position_type;
 
             if (!rawPos && row.seat) {
@@ -137,7 +135,7 @@ window.PN2Module = {
         return {
             id: n.person_id,
             label: originalLabel,
-            originalLabel: originalLabel, // Store original label for zoom out/in
+            originalLabel: originalLabel,
             title: `${originalLabel} | Position: ${posType} | Status: ${isIncumbent ? "Incumbent" : "Predecessor / Kin"}`,
             shape: posMeta.shape,
             size: isDQ ? posMeta.size + 5 : posMeta.size,
@@ -158,44 +156,6 @@ window.PN2Module = {
         };
     },
 
-    // ... (keep mapEdge the same)
-
-    getPhysicsOptions(physicsOn) {
-        return {
-            layout: {
-                improvedLayout: true,
-                randomSeed: 42
-            },
-            edges: {
-                width: 1,
-                smooth: false
-            },
-            physics: {
-                enabled: physicsOn,
-                solver: "barnesHut",
-                barnesHut: {
-                    gravitationalConstant: -3000,
-                    centralGravity: 0.1,  // Reduced from 0.8 to stop pulling everything to the center
-                    springLength: 200,    // Increased from 80 to spread nodes out
-                    springConstant: 0.05, // Reduced from 0.1
-                    damping: 0.5,
-                    avoidOverlap: 1.0
-                },
-                stabilization: {
-                    enabled: true,
-                    iterations: 1500,
-                    updateInterval: 25,
-                    fit: true
-                }
-            },
-            interaction: {
-                hover: true,
-                tooltipDelay: 100,
-                hideEdgesOnDrag: true
-            }
-        };
-    },
-
     mapEdge(e, idx, flaggedKeys) {
         const isFlagged = flaggedKeys.has(pairKey(e.person_a_id, e.person_b_id));
 
@@ -211,7 +171,6 @@ window.PN2Module = {
     },
 
     getFilteredGraph(state, dqSet) {
-        // 1. Filter out removed edges and edges below the confidence threshold.
         const validEdges = state.edges.filter(e => {
             if (
                 state.removedNodes.has(e.person_a_id) ||
@@ -226,7 +185,6 @@ window.PN2Module = {
                 return false;
             }
 
-            // Invalid edges without both endpoints cannot be displayed.
             if (!e.person_a_id || !e.person_b_id) {
                 return false;
             }
@@ -234,7 +192,6 @@ window.PN2Module = {
             return true;
         });
 
-        // 2. Determine which nodes are within the selected region.
         const regionCode = state.filters ? state.filters.region : "all";
         const regionScopeSet = new Set();
 
@@ -242,8 +199,8 @@ window.PN2Module = {
             const posInfo = state.positions[n.person_id] || {};
             const posType = posInfo.position_type || "";
             
-            // Force national officials to always be in scope
-            const isNational = ["President", "Vice_President", "Senator"].includes(posType);
+            // FIXED: Added HOR|Representative|Congressman|MEMBER_HOUSE to force map visibility
+            const isNational = /President|Vice|Senator|Party|HOR|Representative|Congressman|MEMBER_HOUSE/i.test(posType);
 
             const psgc = String(n.home_psgc || "");
             const reg = psgc.substring(0, 2);
@@ -253,13 +210,11 @@ window.PN2Module = {
             }
         });
 
-        // 3. Keep edges only when both endpoints are in the selected region.
         const edges = validEdges.filter(e =>
             regionScopeSet.has(e.person_a_id) &&
             regionScopeSet.has(e.person_b_id)
         );
 
-        // 4. Build the set of nodes that have at least one visible edge.
         const connectedIds = new Set();
 
         edges.forEach(e => {
@@ -267,7 +222,6 @@ window.PN2Module = {
             connectedIds.add(e.person_b_id);
         });
 
-        // 5. Render only connected nodes.
         const nodes = state.nodes.filter(n =>
             connectedIds.has(n.person_id)
         );
@@ -290,9 +244,9 @@ window.PN2Module = {
                 solver: "barnesHut",
                 barnesHut: {
                     gravitationalConstant: -3000,
-                    centralGravity: 0.8,
-                    springLength: 80,
-                    springConstant: 0.1,
+                    centralGravity: 0.1,
+                    springLength: 200,
+                    springConstant: 0.05,
                     damping: 0.5,
                     avoidOverlap: 1.0
                 },
